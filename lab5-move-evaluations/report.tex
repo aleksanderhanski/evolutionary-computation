@@ -1,0 +1,593 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeLaTeX / LuaLaTeX / Tectonic
+\fi
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue!60!black}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+% a list of node indices, wrapped freely
+\newcommand{\nodelist}[1]{\par\nopagebreak{\small\ttfamily\raggedright #1\par}}
+
+\title{Lab 5: The use of move evaluations (deltas) from previous iterations in local search}
+\author{Aleksander Hański, Kacper Kuźnik}
+\date{}
+
+\begin{document}
+\maketitle
+
+\textbf{Source code:}\\
+\url{https://github.com/aleksanderhanski/evolutionary-computation/tree/main/lab5-move-evaluations}
+
+% ---------------------------------------------------------------
+\section{Description of the problem}
+
+We are given a set of nodes. Each node has $x$ and $y$ coordinates in a plane and a cost. The goal
+is to select exactly 50\% of the nodes (rounded up if the number of nodes is odd) and form a
+Hamiltonian cycle through the selected nodes, so that the sum of the total length of the cycle and
+the total cost of the selected nodes is minimized.
+
+Distances between nodes are Euclidean distances rounded mathematically to integers. The distance
+matrix is computed once, right after reading an instance. The optimization methods only use the
+distance matrix and the vector of node costs, never the coordinates.
+
+For a solution given as an ordered list of nodes $(v_0, \dots, v_{k-1})$:
+\[
+  f(v_0, \dots, v_{k-1}) = \sum_{i=0}^{k-1} D[v_i][v_{(i+1) \bmod k}] + \sum_{i=0}^{k-1} \mathit{cost}[v_i]
+\]
+Both instances, TSPA and TSPB, have 200 nodes, so every solution contains $k = 100$ nodes.
+
+The goal of this lab is to make the steepest local search faster by reusing the move evaluations
+(deltas) from previous iterations, kept in a list of improving moves $\mathit{LM}$. We use the
+neighborhood that was the best in Lab~3: the inter-route exchange of a selected and a not selected
+node, together with the intra-route two-edges exchange (2-opt). Both kinds of moves are kept in
+$\mathit{LM}$. The mechanism is used on its own, without the candidate moves of Lab~4.
+
+% ---------------------------------------------------------------
+\section{Pseudocode of the implemented algorithms}
+
+Notation: $D$ is the distance matrix, $\mathit{cost}$ the node costs, $n$ the number of nodes,
+$k = \lceil n/2 \rceil$. A solution is the cycle $P = (P_0, \dots, P_{k-1})$ of selected nodes,
+indices are taken modulo $k$, so $P_{i-1}$ and $P_{i+1}$ are the neighbors of $P_i$ in the cycle.
+$F$ is the list of not selected nodes. A move improves the solution if the change of the objective
+function $\Delta$ is negative. A move is never applied to compute its value: $\Delta$ is computed
+from the edges (and node costs) that the move removes and adds.
+
+During the search we keep $\mathit{pos}[v]$, the position of every node $v$ in $P$, with
+$\mathit{pos}[v] = -1$ if $v$ is not selected. With it we can check in constant time whether a node is
+selected, where it is, and which nodes are its neighbors. It is updated together with $P$ by every
+applied move.
+
+\subsection*{Moves saved in LM}
+A move saved in $\mathit{LM}$ must still mean the same thing after other moves have been applied, and
+those moves change the positions of the nodes (a two-edges exchange reverses a part of the cycle).
+So a saved move is described by nodes and edges, never by positions:
+
+\textbf{Inter-route move} (inter, $p$, $u$, $x$, $v$): the selected node $u$ with the neighbors $p$
+and $x$ is replaced by the not selected node $v$. The edges $p$--$u$ and $u$--$x$ are removed,
+$p$--$v$ and $v$--$x$ are added.
+
+\textbf{Intra-route move, two-edges exchange} (intra, $a$, $a'$, $b$, $b'$): the edges $a \to a'$ and
+$b \to b'$ are removed and $a$--$b$, $a'$--$b'$ are added. The arrows give the directions of the two
+edges for which the move was evaluated. The two edges never share a node (neighboring edges are
+skipped, exchanging them does not change the solution).
+
+The delta of a move only depends on the nodes it names, so a saved delta stays correct as long as
+the move can be applied:
+\begin{align*}
+\Delta_{\mathrm{inter}} &= \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x] \\
+\Delta_{\mathrm{intra}} &= D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']
+\end{align*}
+$\mathit{LM}$ is a priority queue (binary heap) ordered by $\Delta$, so the best (most negative) saved
+move is always taken first. Moves with equal $\Delta$ are taken in the order they were added.
+
+\subsection*{Checking a saved move}
+For an edge $x$--$y$ we check its direction in the current cycle: $+1$ if $y$ follows $x$
+($P_{\mathit{pos}[x]+1} = y$), $-1$ if $y$ precedes $x$, and $0$ if there is no such edge.
+
+\begin{algorithm}[H]
+\caption{Checking whether a saved move can be applied}
+\begin{algorithmic}[1]
+\Function{Direction}{$P, \mathit{pos}, x, y$}
+  \If{$\mathit{pos}[x] < 0$ or $\mathit{pos}[y] < 0$} \Return $0$ \EndIf
+  \If{$P_{\mathit{pos}[x]+1} = y$} \Return $+1$ \EndIf
+  \If{$P_{\mathit{pos}[x]-1} = y$} \Return $-1$ \EndIf
+  \State \Return $0$
+\EndFunction
+\Statex
+\Function{Check}{$P, \mathit{pos}, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \If{$\mathit{pos}[u] < 0$ or $\mathit{pos}[v] \ge 0$} \Return remove
+      \Comment{$u$ left, or $v$ entered the solution}
+    \EndIf
+    \If{$\{P_{\mathit{pos}[u]-1}, P_{\mathit{pos}[u]+1}\} = \{p, x\}$} \Return apply \EndIf
+    \State \Return remove \Comment{an edge $p$--$u$ or $u$--$x$ no longer exists}
+  \EndIf
+  \State $m$ = (intra, $a$, $a'$, $b$, $b'$)
+  \State $d_1 \gets$ \Call{Direction}{$P, \mathit{pos}, a, a'$}, $d_2 \gets$ \Call{Direction}{$P, \mathit{pos}, b, b'$}
+  \If{$d_1 = 0$ or $d_2 = 0$} \Return remove \Comment{a removed edge no longer exists}
+  \EndIf
+  \If{$d_1 = d_2$} \Return apply \Comment{same relative direction, also both reversed}
+  \EndIf
+  \State \Return keep \Comment{different relative direction: not applicable now}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+These are the three situations from the lecture:
+\begin{itemize}
+  \item \textbf{A removed edge no longer exists} (at least one of them): the move is removed from
+        $\mathit{LM}$. For the inter-route move the same happens if $u$ is not selected any more or if
+        $v$ has already entered the solution.
+  \item \textbf{Both edges exist, but in different relative directions}, e.g.\ $a \to a'$ and
+        $b' \to b$. Adding $a$--$b$ and $a'$--$b'$ would split the cycle into two cycles, so the move
+        cannot be applied now. It stays in $\mathit{LM}$, because a later two-edges exchange can
+        reverse the part of the cycle that contains one of the edges, and then the move becomes
+        applicable. We do not apply it and browse $\mathit{LM}$ further.
+  \item \textbf{Both edges exist in the same relative direction}, as saved ($a \to a'$, $b \to b'$) or
+        both reversed ($a' \to a$, $b' \to b$): the move is applied and removed from $\mathit{LM}$. In
+        both cases it removes the same two edges and adds the same two edges, so $\Delta$ is the
+        saved one.
+\end{itemize}
+The two edges of an inter-route move both contain $u$, so they always have the same relative
+direction: $p \to u \to x$ and $x \to u \to p$ is the same move. For this move only the first and the
+third situation are possible.
+
+\begin{algorithm}[H]
+\caption{Applying a move}
+\begin{algorithmic}[1]
+\Function{ApplyMove}{$P, \mathit{pos}, F, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \State $i \gets \mathit{pos}[u]$, $P_i \gets v$, $\mathit{pos}[v] \gets i$, $\mathit{pos}[u] \gets -1$
+    \State replace $v$ by $u$ in $F$
+  \Else \Comment{$m$ = (intra, $a$, $a'$, $b$, $b'$)}
+    \If{\Call{Direction}{$P, \mathit{pos}, a, a'$} $= +1$}
+      \State $i \gets \mathit{pos}[a]$, $j \gets \mathit{pos}[b]$ \Comment{edges $(P_i, P_{i+1}) = a \to a'$, $(P_j, P_{j+1}) = b \to b'$}
+    \Else
+      \State $i \gets \mathit{pos}[a']$, $j \gets \mathit{pos}[b']$ \Comment{edges $a' \to a$ and $b' \to b$}
+    \EndIf
+    \State $(i, j) \gets (\min(i, j), \max(i, j))$
+    \State reverse $P_{i+1}, \dots, P_j$
+    \For{$t = i + 1, \dots, j$}
+      \State $\mathit{pos}[P_t] \gets t$
+    \EndFor
+  \EndIf
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Evaluating all moves, also with relatively inverted edges}
+For every pair of edges $a \to a'$, $b \to b'$ of the current cycle there are two ways to connect
+the four nodes again: $a$--$b$, $a'$--$b'$ (applicable now) and $a$--$b'$, $a'$--$b$ (applicable
+only after one of the two edges is reversed). The second one is the move
+(intra, $a$, $a'$, $b'$, $b$), whose edges have the relatively inverted direction. Both are
+evaluated and both are added to $\mathit{LM}$ if they improve the solution: after a later two-edges
+exchange reverses the part with exactly one of the edges, the second move becomes applicable with
+the same $\Delta$. This is done for the starting solution and for every evaluation of all moves. Per
+evaluation that is $k(n-k) = 10\,000$ inter-route moves and $2 \cdot 4\,850 = 9\,700$ two-edges
+exchanges.
+
+\begin{algorithm}[H]
+\caption{Evaluating all moves of the current solution}
+\begin{algorithmic}[1]
+\Function{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \State $\mathit{applicable} \gets 0$ \Comment{added moves that can be applied now}
+  \For{$i = 0, \dots, k - 1$}
+    \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$
+    \ForAll{$v \in F$}
+      \State $\Delta \gets \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x]$
+      \If{$\Delta < 0$}
+        \State add (inter, $p$, $u$, $x$, $v$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+    \EndFor
+  \EndFor
+  \For{$i = 0, \dots, k - 1$}
+    \For{$j = i + 2, \dots, k - 1$}
+      \If{$i = 0$ and $j = k - 1$} \textbf{continue} \Comment{neighboring edges}
+      \EndIf
+      \State $a \gets P_i$, $a' \gets P_{i+1}$, $b \gets P_j$, $b' \gets P_{j+1}$
+      \State $\Delta \gets D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']$
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b$, $b'$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+      \State $\Delta \gets D[a][b'] + D[a'][b] - D[a][a'] - D[b][b']$ \Comment{relatively inverted edges}
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b'$, $b$) with $\Delta$ to $\mathit{LM}$
+      \EndIf
+    \EndFor
+  \EndFor
+  \State \Return $\mathit{applicable}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Steepest local search with the list of improving moves}
+We use the alternative algorithm advised in the assignment: moves are taken from $\mathit{LM}$ (the
+best applicable one first) as long as $\mathit{LM}$ has an applicable move, and all moves of the
+current solution are evaluated again only when it has none. After an applied move no new moves are
+evaluated, the search uses the deltas saved in earlier evaluations.
+
+\begin{algorithm}[H]
+\caption{Steepest local search with the list of improving moves}
+\begin{algorithmic}[1]
+\Function{SteepestLM}{$D, \mathit{cost}, P$}
+  \State $F \gets$ nodes not in $P$, $\mathit{pos}[v] \gets$ position of $v$ in $P$ or $-1$
+  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
+  \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \While{$\mathit{applicable} > 0$}
+    \State $m^* \gets$ none, $K \gets [\,]$
+    \While{$\mathit{LM}$ is not empty} \Comment{from the best move}
+      \State $m \gets$ take the best move out of $\mathit{LM}$
+      \State $s \gets$ \Call{Check}{$P, \mathit{pos}, m$}
+      \If{$s$ = apply}
+        \State $m^* \gets m$, \textbf{break}
+      \ElsIf{$s$ = keep}
+        \State append $m$ to $K$
+      \EndIf \Comment{$s$ = remove: $m$ is dropped}
+    \EndWhile
+    \State put all moves of $K$ back into $\mathit{LM}$
+    \If{$m^* \ne$ none}
+      \State \Call{ApplyMove}{$P, \mathit{pos}, F, m^*$}
+    \Else
+      \State $\mathit{LM} \gets$ empty \Comment{it held only moves that EvaluateAll adds again}
+      \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+    \EndIf
+  \EndWhile
+  \State \Return $P$ \Comment{no improving move in the whole neighborhood: local optimum}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Two details are needed to make the advised algorithm work:
+\begin{itemize}
+  \item When no applicable move is left, $\mathit{LM}$ still holds the moves whose edges exist in
+        different relative directions. EvaluateAll adds every one of them again (both of their edges
+        are in the cycle, and both relative directions are evaluated), so $\mathit{LM}$ is emptied
+        before it. Otherwise each such move would be in $\mathit{LM}$ once more after every evaluation.
+  \item For the same reason $\mathit{LM}$ never becomes empty at the end: the inverted moves can stay
+        in it forever. The search stops when an evaluation of all moves finds no applicable improving
+        move, which is exactly a local optimum of the whole neighborhood.
+\end{itemize}
+Right after EvaluateAll, $\mathit{LM}$ holds all improving applicable moves, so the first move taken
+from it is the best move of the neighborhood, as in the baseline. The next moves are the best of the
+saved ones that are still applicable. Moves that only became possible because of the applied moves
+(new edges, a node that left the solution) are not in $\mathit{LM}$ until the next EvaluateAll, so
+these steps are not always the steepest ones, and the search can follow a different path than the
+baseline.
+
+\subsection*{Baseline: steepest local search without LM}
+The baseline is the steepest local search of Lab~3 with the same neighborhood (inter-route node
+exchange and two-edges exchange), which evaluates the whole neighborhood in every iteration and
+applies the best move. Here the inter-route move (inter, $i$, $j$) exchanges $P_i$ with the $j$-th
+not selected node $F_j$, and the two-edges exchange (intra, $i$, $j$) removes the edges $(P_i,
+P_{i+1})$ and $(P_j, P_{j+1})$. Because $P$ and $F$ never change their lengths, the list of all
+moves is built once and stays valid during the whole search.
+
+\begin{algorithm}[H]
+\caption{List of all moves (baseline)}
+\begin{algorithmic}[1]
+\Function{AllMoves}{$k, |F|$}
+  \State $M \gets [\,]$
+  \For{$i = 0, \dots, k - 1$}
+    \For{$j = 0, \dots, |F| - 1$}
+      \State append (inter, $i$, $j$) to $M$
+    \EndFor
+  \EndFor
+  \For{$i = 0, \dots, k - 1$}
+    \For{$j = i + 1, \dots, k - 1$}
+      \If{$j - i > 1$ and not ($i = 0$ and $j = k - 1$)} \Comment{skip neighboring edges}
+        \State append (intra, $i$, $j$) to $M$
+      \EndIf
+    \EndFor
+  \EndFor
+  \State \Return $M$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{Steepest local search (baseline)}
+\begin{algorithmic}[1]
+\Function{Steepest}{$D, \mathit{cost}, P$}
+  \State $F \gets$ nodes not in $P$
+  \State $M \gets$ \Call{AllMoves}{$k, |F|$}
+  \Loop
+    \State $\Delta^* \gets 0$, $m^* \gets$ none
+    \ForAll{$m = (\mathit{kind}, i, j) \in M$}
+      \If{$\mathit{kind}$ = inter}
+        \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$, $v \gets F_j$
+        \State $\Delta \gets \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x]$
+      \Else
+        \State $\Delta \gets D[P_i][P_j] + D[P_{i+1}][P_{j+1}] - D[P_i][P_{i+1}] - D[P_j][P_{j+1}]$
+      \EndIf
+      \If{$\Delta < \Delta^*$}
+        \State $\Delta^* \gets \Delta$, $m^* \gets m$
+      \EndIf
+    \EndFor
+    \If{$m^*$ = none} \Comment{local optimum}
+      \State \Return $P$
+    \EndIf
+    \If{$m^*$ is (inter, $i$, $j$)}
+      \State swap $P_i$ and $F_j$
+    \Else \Comment{$m^*$ is (intra, $i$, $j$)}
+      \State reverse $P_{i+1}, \dots, P_j$
+    \EndIf
+  \EndLoop
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Starting solutions and the experiment}
+\begin{algorithm}[H]
+\caption{Random solution}
+\begin{algorithmic}[1]
+\Function{RandomSolution}{$n$}
+  \State \Return $k$ distinct nodes drawn uniformly at random, in random order
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{Computational experiment (for each instance)}
+\begin{algorithmic}[1]
+\State $\mathit{starts} \gets$ 200 $\times$ \Call{RandomSolution}{$n$} \Comment{fixed seed 42, as in Labs 1, 3 and 4}
+\ForAll{methods $\in$ \{\Call{Steepest}{}, \Call{SteepestLM}{}\}}
+  \ForAll{$P \in \mathit{starts}$}
+    \State run the method on a copy of $P$, measure its time
+    \State check the result ($k$ nodes, no node twice), compute its objective
+  \EndFor
+  \State report min / avg / max of the objective and of the time
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+Both methods start from exactly the same 200 random solutions, which are also the random starting
+solutions of Labs~3 and~4. The baseline was run again on the same machine and in the same run as the
+new method, so their running times can be compared directly; it gives exactly the same solutions as
+in Labs~3 and~4.
+
+% ---------------------------------------------------------------
+\section{Results of the computational experiment}
+Each method of this lab was run 200 times on each instance, from the 200 random starting solutions.
+The results of the previous methods are taken from Labs~3 and~4 (Labs~1 and~2 methods: 200 solutions,
+one per start node or random). Cells are av (min -- max). In the objective table the best average in
+each column is in bold twice: once among the previous methods (upper part) and once among the methods
+of this lab (lower part).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Random & 262956.1 (240892 -- 289850) & 206333.8 (186840 -- 227175) \\
+NN (end only) & 87476.6 (84362 -- 90075) & 59397.3 (56007 -- 63166) \\
+NN (any position) & 74306.5 (72328 -- 77022) & 59476.2 (52915 -- 66164) \\
+Greedy cycle & 73743.7 (72590 -- 75281) & 59650.8 (55655 -- 63734) \\
+NN (any position) 2-regret & 121360.3 (110950 -- 135771) & 73649.8 (68761 -- 79756) \\
+NN (any position) weighted & 75549.4 (72419 -- 78504) & 55698.9 (50485 -- 61406) \\
+Greedy cycle 2-regret & 120378.8 (112806 -- 128089) & 72484.8 (68150 -- 77274) \\
+Greedy cycle weighted & 73353.5 (72011 -- 75532) & 57863.3 (52731 -- 63370) \\
+LS steepest, two-nodes, random start & 90367.2 (83649 -- 98214) & 65817.9 (58910 -- 74728) \\
+LS greedy, two-nodes, random start & 88269.0 (81824 -- 94885) & 63512.1 (57623 -- 69006) \\
+LS steepest, two-edges, random start & 76184.6 (73961 -- 80047) & 52685.1 (50411 -- 56416) \\
+LS greedy, two-edges, random start & 76244.7 (74219 -- 80265) & 52976.4 (50642 -- 57138) \\
+LS steepest, two-nodes, greedy start & 73021.7 (71955 -- 74861) & 54292.9 (49978 -- 61265) \\
+LS greedy, two-nodes, greedy start & 73021.5 (71955 -- 74861) & 54271.5 (49913 -- 61265) \\
+LS steepest, two-edges, greedy start & 73003.8 (71955 -- 74861) & 53092.0 (49346 -- 60354) \\
+LS greedy, two-edges, greedy start & \textbf{72976.0 (71955 -- 74861)} & 53163.3 (49978 -- 60506) \\
+LS steepest, candidate moves, random start & 80258.1 (76094 -- 84534) & \textbf{52676.1 (50397 -- 56560)} \\
+LS steepest, candidate moves, greedy start & 73181.4 (71996 -- 75409) & 53196.9 (49719 -- 60608) \\
+\midrule
+Baseline (LS steepest, two-edges), random start & \textbf{76184.6 (73961 -- 80047)} & 52685.1 (50411 -- 56416) \\
+LS steepest, list of moves, random start & 76242.2 (73988 -- 78808) & \textbf{52567.5 (50552 -- 55543)} \\
+\bottomrule
+\end{tabular}
+\caption{Objective function.}
+\end{table}
+
+Running times are in milliseconds per solution, measured with \texttt{time.perf\_counter}. For the
+local search methods only the local search is timed, without building the starting solution. The
+times of the previous methods come from the Lab~3 and Lab~4 runs; the baseline and the list of moves
+were measured in the same run. The baseline is slower here than the same method in Lab~4 (and faster
+than in Lab~3) only because the runs were made at different times, so times from different runs
+should not be compared.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Random & 0.03 (0.02 -- 0.09) & 0.03 (0.02 -- 0.10) \\
+NN (end only) & 0.34 (0.32 -- 0.58) & 0.36 (0.32 -- 0.74) \\
+NN (any position) & 21.55 (20.27 -- 38.83) & 21.59 (20.28 -- 32.53) \\
+Greedy cycle & 22.57 (20.41 -- 38.46) & 23.47 (20.32 -- 40.25) \\
+NN (any position) 2-regret & 64.16 (60.22 -- 91.06) & 64.37 (60.21 -- 86.56) \\
+NN (any position) weighted & 62.86 (60.01 -- 75.05) & 63.48 (59.97 -- 76.70) \\
+Greedy cycle 2-regret & 61.21 (59.78 -- 74.62) & 62.32 (59.74 -- 84.68) \\
+Greedy cycle weighted & 61.05 (59.46 -- 63.09) & 61.56 (59.48 -- 79.57) \\
+LS steepest, two-nodes, random start & 919.42 (716.86 -- 1334.12) & 935.17 (735.92 -- 1273.12) \\
+LS greedy, two-nodes, random start & 171.70 (107.96 -- 354.11) & 169.13 (126.64 -- 255.85) \\
+LS steepest, two-edges, random start & 679.65 (559.77 -- 867.08) & 710.71 (590.09 -- 938.64) \\
+LS greedy, two-edges, random start & 129.22 (110.21 -- 165.52) & 136.95 (108.84 -- 257.82) \\
+LS steepest, two-nodes, greedy start & 36.15 (9.54 -- 106.35) & 102.41 (10.10 -- 325.08) \\
+LS greedy, two-nodes, greedy start & 29.80 (12.83 -- 79.43) & 42.85 (12.38 -- 93.68) \\
+LS steepest, two-edges, greedy start & 32.77 (8.96 -- 96.02) & 99.84 (27.03 -- 231.30) \\
+LS greedy, two-edges, greedy start & 26.02 (11.07 -- 109.80) & 43.03 (18.92 -- 80.65) \\
+LS steepest, candidate moves, random start & 134.79 (115.00 -- 199.18) & 129.08 (110.47 -- 145.31) \\
+LS steepest, candidate moves, greedy start & 4.54 (1.69 -- 12.69) & 18.56 (2.97 -- 40.02) \\
+\midrule
+Baseline (LS steepest, two-edges), random start & 645.87 (571.26 -- 766.36) & 647.99 (547.22 -- 902.46) \\
+LS steepest, list of moves, random start & 32.98 (26.49 -- 62.26) & 37.76 (26.09 -- 75.27) \\
+\bottomrule
+\end{tabular}
+\caption{Running time [ms].}
+\end{table}
+
+\subsection*{Iterations, evaluated moves and the use of LM}
+Averages per run. Iterations are applied moves. Evaluated moves are computed deltas (for the list of
+moves including the inverted two-edges exchanges, $19\,700$ per evaluation of all moves). Browsed LM
+entries are the moves taken out of $\mathit{LM}$ and checked, including the ones that were removed or
+kept.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{TSPA} & \multicolumn{2}{c}{TSPB} \\
+ & baseline & list of moves & baseline & list of moves \\
+\midrule
+iterations (applied moves) & 132.7 & 153.3 & 132.9 & 150.7 \\
+evaluated moves & 1\,985\,742 & 173\,065 & 1\,988\,564 & 175\,921 \\
+evaluations of all moves & 133.7 & 8.8 & 133.9 & 8.9 \\
+browsed LM entries & -- & 12\,212 & -- & 11\,929 \\
+\bottomrule
+\end{tabular}
+\end{table}
+For the baseline every iteration is an evaluation of all moves, plus the last one that confirms the
+local optimum. For the list of moves the last evaluation of all moves also finds no applicable
+improving move and ends the search.
+
+The applied moves of the list of moves by kind (averages per run, from a second run of the same
+search on the same 200 starting solutions, with counters added):
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+ & TSPA & TSPB \\
+\midrule
+inter-route exchange & 56.5 & 59.1 \\
+two-edges exchange, applicable when evaluated & 64.0 & 63.0 \\
+two-edges exchange, saved with relatively inverted edges & 32.7 & 28.6 \\
+\midrule
+all applied moves & 153.3 & 150.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Visualization of the best solutions}
+Each panel shows the best solution of one method. Selected nodes are filled, and both their size
+and color show the node cost (bigger and darker means more expensive). Nodes that are not selected
+are drawn as hollow grey circles, with size still showing their cost. Plots of the previous methods
+are in the previous reports.
+
+\subsection*{TSPA}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{plots/TSPA_ls_steepest_edges_random.png}
+  \includegraphics[width=0.85\textwidth]{plots/TSPA_ls_steepest_lm_random.png}
+\end{figure}
+\subsection*{TSPB}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{plots/TSPB_ls_steepest_edges_random.png}
+  \includegraphics[width=0.85\textwidth]{plots/TSPB_ls_steepest_lm_random.png}
+\end{figure}
+
+% ---------------------------------------------------------------
+\section{Best solutions}
+Lists of node indices, starting from 0, in the order they are visited. The cycle closes from the
+last node back to the first. Best solutions of the previous methods are listed in the previous
+reports.
+
+\subsection*{TSPA}
+\textbf{Baseline: LS steepest, two-edges, random start} (objective 73961)
+\nodelist{127, 161, 30, 187, 171, 2, 189, 141, 87, 98, 135, 73, 45, 140, 53, 179, 177, 36, 131, 84, 58, 192, 158, 134, 72, 151, 182, 57, 64, 88, 78, 193, 153, 75, 170, 146, 159, 107, 89, 106, 150, 176, 174, 85, 1, 169, 3, 50, 93, 130, 47, 147, 101, 29, 178, 184, 136, 186, 164, 142, 8, 54, 9, 33, 143, 52, 144, 67, 16, 51, 156, 35, 185, 102, 28, 180, 132, 76, 4, 71, 157, 91, 48, 31, 80, 38, 100, 123, 160, 152, 108, 49, 60, 116, 149, 63, 119, 168, 95, 97}
+
+\textbf{LS steepest, list of moves, random start} (objective 73988)
+\nodelist{7, 31, 60, 149, 116, 168, 63, 11, 49, 108, 152, 100, 123, 97, 127, 69, 129, 104, 92, 171, 2, 161, 30, 187, 189, 141, 180, 28, 156, 35, 185, 87, 45, 73, 135, 114, 181, 58, 84, 134, 176, 150, 106, 113, 89, 42, 151, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 47, 37, 147, 1, 169, 3, 50, 93, 85, 174, 8, 164, 178, 29, 163, 136, 186, 62, 143, 33, 9, 54, 131, 99, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 132, 76, 4, 71, 157, 91, 80, 48}
+
+\subsection*{TSPB}
+\textbf{Baseline: LS steepest, two-edges, random start} (objective 50411)
+\nodelist{197, 36, 29, 132, 103, 178, 65, 145, 28, 149, 37, 116, 147, 121, 198, 96, 48, 156, 89, 57, 190, 70, 81, 94, 105, 196, 114, 10, 148, 143, 90, 129, 127, 80, 182, 153, 20, 14, 2, 74, 17, 171, 39, 99, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 84, 192, 54, 162, 76, 135, 3, 184, 151, 122, 69, 160, 172, 136, 120, 133, 189, 183, 30, 21, 38, 154, 97, 140, 47, 64, 33, 40, 141, 60, 45, 134, 175, 71, 155, 115, 170, 26, 125, 177, 180, 6}
+
+\textbf{LS steepest, list of moves, random start} (objective 50552)
+\nodelist{141, 40, 64, 47, 69, 160, 117, 72, 46, 86, 184, 3, 151, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 74, 20, 14, 2, 110, 153, 90, 129, 127, 80, 192, 162, 159, 54, 10, 148, 114, 196, 105, 94, 81, 70, 190, 104, 76, 185, 57, 89, 48, 96, 198, 121, 120, 8, 133, 136, 172, 168, 189, 183, 30, 21, 38, 140, 154, 97, 170, 125, 177, 158, 145, 149, 146, 13, 28, 65, 178, 103, 132, 29, 6, 180, 115, 197, 36, 175, 134, 45, 157, 60, 71, 155}
+
+% ---------------------------------------------------------------
+\section{Solution checker}
+All four best solutions were checked with the provided solution checker
+(\texttt{Solution checker.xlsx}), and every objective value matches. Our code additionally checks
+every generated solution for the number of nodes and for repeated nodes.
+
+Before the experiment we also tested the implementation on 10 other random starting solutions per
+instance. For each of the 2\,977 applied moves the saved delta was equal to the difference of the
+full objective values, and $P$, $\mathit{pos}$ and $F$ stayed consistent. Each of the 151 moves taken
+right after an evaluation of all moves had the best delta of the whole neighborhood (computed by brute
+force with the moves of the baseline), and every final solution had no improving move in the whole
+neighborhood.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrrc}
+\toprule
+Instance & Method & Our objective & Checker objective & Match \\
+\midrule
+TSPA & Baseline (steepest, two-edges), random start & 73961 & 73961 & yes \\
+TSPA & Steepest, list of moves, random start & 73988 & 73988 & yes \\
+TSPB & Baseline (steepest, two-edges), random start & 50411 & 50411 & yes \\
+TSPB & Steepest, list of moves, random start & 50552 & 50552 & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Conclusions}
+\begin{itemize}
+  \item The list of improving moves makes the steepest local search about 17--20 times faster:
+        33.0\,ms instead of 645.9\,ms per run on TSPA and 37.8\,ms instead of 648.0\,ms on TSPB. The
+        slowest run of the new method (62\,ms and 75\,ms) is still about 9 and 7 times faster than
+        the fastest run of the baseline.
+  \item The speed-up comes from evaluating the whole neighborhood much less often: about 8.8
+        evaluations of all moves per run instead of 133.7. One evaluation feeds on average about 19--20
+        applied moves: a move only changes two or three edges of the solution, so many of the saved
+        improving moves stay applicable with their saved deltas. The number of
+        evaluated moves drops 11.3--11.5 times (about 174\,000 instead of 1\,987\,000).
+  \item The time drops more than the number of evaluated moves (17--20 vs.\ 11.3--11.5 times). Part
+        of that is the implementation: EvaluateAll computes the deltas directly in its loops, while the
+        baseline calls a function for every move. Browsing $\mathit{LM}$ is cheap in comparison:
+        about 80 browsed entries per applied move, against 19\,700 evaluated moves per evaluation of
+        all moves.
+  \item The quality stays the same: the average is 0.08\% worse on TSPA (76\,242.2 vs.\ 76\,184.6) and
+        0.22\% better on TSPB (52\,567.5 vs.\ 52\,685.1), which is the best average of all methods so
+        far on TSPB. The worst runs are better on both instances (78\,808 vs.\
+        80\,047, 55\,543 vs.\ 56\,416), and the best ones slightly worse (73\,988 vs.\ 73\,961,
+        50\,552 vs.\ 50\,411). The two methods end in different local optima, because after a move the
+        advised algorithm takes the best of the saved moves and does not see the new moves until the
+        next evaluation of all moves.
+  \item For the same reason the search makes 13--16\% more iterations than the baseline (151--153 vs.\
+        133). The saved moves are not always the steepest ones, so on average a step improves less,
+        but every step is very cheap.
+  \item The relatively inverted two-edges exchanges matter: about a third of the applied two-edges
+        exchanges (32.7 of 96.8 per run on TSPA, 28.6 of 91.6 on TSPB) were saved as not applicable and
+        became applicable only after another exchange reversed one of their edges. Without them these
+        moves would only be found at the next evaluation of all moves.
+  \item Compared with the candidate moves of Lab~4, each method against the baseline of its own run,
+        the list of moves gives a much bigger speed-up (17--20 times vs.\ about 3.5 times) and, unlike
+        the candidate moves, keeps the quality on TSPA, where candidate moves lost 5.3\%.
+\end{itemize}
+
+\end{document}
