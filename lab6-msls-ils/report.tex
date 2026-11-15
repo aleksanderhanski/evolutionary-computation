@@ -1,0 +1,591 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeLaTeX / LuaLaTeX / Tectonic
+\fi
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue!60!black}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+% a list of node indices, wrapped freely
+\newcommand{\nodelist}[1]{\par\nopagebreak{\small\ttfamily\raggedright #1\par}}
+
+\title{Lab 6: Multiple start local search (MSLS) and iterated local search (ILS)}
+\author{Aleksander Hański, Kacper Kuźnik}
+\date{}
+
+\begin{document}
+\maketitle
+
+\textbf{Source code:}\\
+\url{https://github.com/aleksanderhanski/evolutionary-computation/tree/main/lab6-msls-ils}
+
+% ---------------------------------------------------------------
+\section{Description of the problem}
+
+We are given a set of nodes. Each node has $x$ and $y$ coordinates in a plane and a cost. The goal
+is to select exactly 50\% of the nodes (rounded up if the number of nodes is odd) and form a
+Hamiltonian cycle through the selected nodes, so that the sum of the total length of the cycle and
+the total cost of the selected nodes is minimized.
+
+Distances between nodes are Euclidean distances rounded mathematically to integers. The distance
+matrix is computed once, right after reading an instance. The optimization methods only use the
+distance matrix and the vector of node costs, never the coordinates.
+
+For a solution given as an ordered list of nodes $(v_0, \dots, v_{k-1})$:
+\[
+  f(v_0, \dots, v_{k-1}) = \sum_{i=0}^{k-1} D[v_i][v_{(i+1) \bmod k}] + \sum_{i=0}^{k-1} \mathit{cost}[v_i]
+\]
+Both instances, TSPA and TSPB, have 200 nodes, so every solution contains $k = 100$ nodes.
+
+The goal of this lab is to implement two simple extensions of local search: multiple start local
+search (MSLS) and iterated local search (ILS). Both use the same basic local search: the steepest
+local search with the list of improving moves $\mathit{LM}$ from Lab~5, with the neighborhood that was
+the best in Lab~3 (inter-route exchange of a selected and a not selected node, and intra-route
+two-edges exchange). It was the fastest version of steepest local search from random solutions
+(about 35\,ms per run instead of about 650\,ms) with the same quality, so many more local searches fit
+into the same time.
+
+% ---------------------------------------------------------------
+\section{Pseudocode of the implemented algorithms}
+
+Notation: $D$ is the distance matrix, $\mathit{cost}$ the node costs, $n$ the number of nodes,
+$k = \lceil n/2 \rceil$. A solution is the cycle $P = (P_0, \dots, P_{k-1})$ of selected nodes,
+indices are taken modulo $k$, so $P_{i-1}$ and $P_{i+1}$ are the neighbors of $P_i$ in the cycle.
+$F$ is the list of not selected nodes. A move improves the solution if the change of the objective
+function $\Delta$ is negative. A move is never applied to compute its value: $\Delta$ is computed
+from the edges (and node costs) that the move removes and adds.
+
+During the search we keep $\mathit{pos}[v]$, the position of every node $v$ in $P$, with
+$\mathit{pos}[v] = -1$ if $v$ is not selected. With it we can check in constant time whether a node is
+selected, where it is, and which nodes are its neighbors. It is updated together with $P$ by every
+applied move.
+
+\subsection*{Basic local search: steepest local search with the list of moves (Lab~5)}
+For completeness we repeat the pseudocode of the basic local search from Lab~5.
+
+\subsubsection*{Moves saved in LM}
+A move saved in $\mathit{LM}$ must still mean the same thing after other moves have been applied, and
+those moves change the positions of the nodes (a two-edges exchange reverses a part of the cycle).
+So a saved move is described by nodes and edges, never by positions:
+
+\textbf{Inter-route move} (inter, $p$, $u$, $x$, $v$): the selected node $u$ with the neighbors $p$
+and $x$ is replaced by the not selected node $v$. The edges $p$--$u$ and $u$--$x$ are removed,
+$p$--$v$ and $v$--$x$ are added.
+
+\textbf{Intra-route move, two-edges exchange} (intra, $a$, $a'$, $b$, $b'$): the edges $a \to a'$ and
+$b \to b'$ are removed and $a$--$b$, $a'$--$b'$ are added. The arrows give the directions of the two
+edges for which the move was evaluated. The two edges never share a node (neighboring edges are
+skipped, exchanging them does not change the solution).
+
+The delta of a move only depends on the nodes it names, so a saved delta stays correct as long as
+the move can be applied:
+\begin{align*}
+\Delta_{\mathrm{inter}} &= \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x] \\
+\Delta_{\mathrm{intra}} &= D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']
+\end{align*}
+$\mathit{LM}$ is a priority queue (binary heap) ordered by $\Delta$, so the best (most negative) saved
+move is always taken first. Moves with equal $\Delta$ are taken in the order they were added.
+
+\subsubsection*{Checking a saved move}
+For an edge $x$--$y$ we check its direction in the current cycle: $+1$ if $y$ follows $x$
+($P_{\mathit{pos}[x]+1} = y$), $-1$ if $y$ precedes $x$, and $0$ if there is no such edge.
+
+\begin{algorithm}[H]
+\caption{Checking whether a saved move can be applied}
+\begin{algorithmic}[1]
+\Function{Direction}{$P, \mathit{pos}, x, y$}
+  \If{$\mathit{pos}[x] < 0$ or $\mathit{pos}[y] < 0$} \Return $0$ \EndIf
+  \If{$P_{\mathit{pos}[x]+1} = y$} \Return $+1$ \EndIf
+  \If{$P_{\mathit{pos}[x]-1} = y$} \Return $-1$ \EndIf
+  \State \Return $0$
+\EndFunction
+\Statex
+\Function{Check}{$P, \mathit{pos}, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \If{$\mathit{pos}[u] < 0$ or $\mathit{pos}[v] \ge 0$} \Return remove
+      \Comment{$u$ left, or $v$ entered the solution}
+    \EndIf
+    \If{$\{P_{\mathit{pos}[u]-1}, P_{\mathit{pos}[u]+1}\} = \{p, x\}$} \Return apply \EndIf
+    \State \Return remove \Comment{an edge $p$--$u$ or $u$--$x$ no longer exists}
+  \EndIf
+  \State $m$ = (intra, $a$, $a'$, $b$, $b'$)
+  \State $d_1 \gets$ \Call{Direction}{$P, \mathit{pos}, a, a'$}, $d_2 \gets$ \Call{Direction}{$P, \mathit{pos}, b, b'$}
+  \If{$d_1 = 0$ or $d_2 = 0$} \Return remove \Comment{a removed edge no longer exists}
+  \EndIf
+  \If{$d_1 = d_2$} \Return apply \Comment{same relative direction, also both reversed}
+  \EndIf
+  \State \Return keep \Comment{different relative direction: not applicable now}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+These are the three situations from the lecture:
+\begin{itemize}
+  \item \textbf{A removed edge no longer exists} (at least one of them): the move is removed from
+        $\mathit{LM}$. For the inter-route move the same happens if $u$ is not selected any more or if
+        $v$ has already entered the solution.
+  \item \textbf{Both edges exist, but in different relative directions}, e.g.\ $a \to a'$ and
+        $b' \to b$. Adding $a$--$b$ and $a'$--$b'$ would split the cycle into two cycles, so the move
+        cannot be applied now. It stays in $\mathit{LM}$, because a later two-edges exchange can
+        reverse the part of the cycle that contains one of the edges, and then the move becomes
+        applicable. We do not apply it and browse $\mathit{LM}$ further.
+  \item \textbf{Both edges exist in the same relative direction}, as saved ($a \to a'$, $b \to b'$) or
+        both reversed ($a' \to a$, $b' \to b$): the move is applied and removed from $\mathit{LM}$. In
+        both cases it removes the same two edges and adds the same two edges, so $\Delta$ is the
+        saved one.
+\end{itemize}
+The two edges of an inter-route move both contain $u$, so they always have the same relative
+direction: $p \to u \to x$ and $x \to u \to p$ is the same move. For this move only the first and the
+third situation are possible.
+
+\begin{algorithm}[H]
+\caption{Applying a move}
+\begin{algorithmic}[1]
+\Function{ApplyMove}{$P, \mathit{pos}, F, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \State $i \gets \mathit{pos}[u]$, $P_i \gets v$, $\mathit{pos}[v] \gets i$, $\mathit{pos}[u] \gets -1$
+    \State replace $v$ by $u$ in $F$
+  \Else \Comment{$m$ = (intra, $a$, $a'$, $b$, $b'$)}
+    \If{\Call{Direction}{$P, \mathit{pos}, a, a'$} $= +1$}
+      \State $i \gets \mathit{pos}[a]$, $j \gets \mathit{pos}[b]$ \Comment{edges $(P_i, P_{i+1}) = a \to a'$, $(P_j, P_{j+1}) = b \to b'$}
+    \Else
+      \State $i \gets \mathit{pos}[a']$, $j \gets \mathit{pos}[b']$ \Comment{edges $a' \to a$ and $b' \to b$}
+    \EndIf
+    \State $(i, j) \gets (\min(i, j), \max(i, j))$
+    \State reverse $P_{i+1}, \dots, P_j$
+    \For{$t = i + 1, \dots, j$}
+      \State $\mathit{pos}[P_t] \gets t$
+    \EndFor
+  \EndIf
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection*{Evaluating all moves, also with relatively inverted edges}
+For every pair of edges $a \to a'$, $b \to b'$ of the current cycle there are two ways to connect
+the four nodes again: $a$--$b$, $a'$--$b'$ (applicable now) and $a$--$b'$, $a'$--$b$ (applicable
+only after one of the two edges is reversed). The second one is the move
+(intra, $a$, $a'$, $b'$, $b$), whose edges have the relatively inverted direction. Both are
+evaluated and both are added to $\mathit{LM}$ if they improve the solution: after a later two-edges
+exchange reverses the part with exactly one of the edges, the second move becomes applicable with
+the same $\Delta$. This is done for the starting solution and for every evaluation of all moves. Per
+evaluation that is $k(n-k) = 10\,000$ inter-route moves and $2 \cdot 4\,850 = 9\,700$ two-edges
+exchanges.
+
+\begin{algorithm}[H]
+\caption{Evaluating all moves of the current solution}
+\begin{algorithmic}[1]
+\Function{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \State $\mathit{applicable} \gets 0$ \Comment{added moves that can be applied now}
+  \For{$i = 0, \dots, k - 1$}
+    \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$
+    \ForAll{$v \in F$}
+      \State $\Delta \gets \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x]$
+      \If{$\Delta < 0$}
+        \State add (inter, $p$, $u$, $x$, $v$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+    \EndFor
+  \EndFor
+  \For{$i = 0, \dots, k - 1$}
+    \For{$j = i + 2, \dots, k - 1$}
+      \If{$i = 0$ and $j = k - 1$} \textbf{continue} \Comment{neighboring edges}
+      \EndIf
+      \State $a \gets P_i$, $a' \gets P_{i+1}$, $b \gets P_j$, $b' \gets P_{j+1}$
+      \State $\Delta \gets D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']$
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b$, $b'$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+      \State $\Delta \gets D[a][b'] + D[a'][b] - D[a][a'] - D[b][b']$ \Comment{relatively inverted edges}
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b'$, $b$) with $\Delta$ to $\mathit{LM}$
+      \EndIf
+    \EndFor
+  \EndFor
+  \State \Return $\mathit{applicable}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection*{Steepest local search with the list of improving moves}
+We use the alternative algorithm advised in the assignment: moves are taken from $\mathit{LM}$ (the
+best applicable one first) as long as $\mathit{LM}$ has an applicable move, and all moves of the
+current solution are evaluated again only when it has none. After an applied move no new moves are
+evaluated, the search uses the deltas saved in earlier evaluations.
+
+\begin{algorithm}[H]
+\caption{Steepest local search with the list of improving moves}
+\begin{algorithmic}[1]
+\Function{SteepestLM}{$D, \mathit{cost}, P$}
+  \State $F \gets$ nodes not in $P$, $\mathit{pos}[v] \gets$ position of $v$ in $P$ or $-1$
+  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
+  \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \While{$\mathit{applicable} > 0$}
+    \State $m^* \gets$ none, $K \gets [\,]$
+    \While{$\mathit{LM}$ is not empty} \Comment{from the best move}
+      \State $m \gets$ take the best move out of $\mathit{LM}$
+      \State $s \gets$ \Call{Check}{$P, \mathit{pos}, m$}
+      \If{$s$ = apply}
+        \State $m^* \gets m$, \textbf{break}
+      \ElsIf{$s$ = keep}
+        \State append $m$ to $K$
+      \EndIf \Comment{$s$ = remove: $m$ is dropped}
+    \EndWhile
+    \State put all moves of $K$ back into $\mathit{LM}$
+    \If{$m^* \ne$ none}
+      \State \Call{ApplyMove}{$P, \mathit{pos}, F, m^*$}
+    \Else
+      \State $\mathit{LM} \gets$ empty \Comment{it held only moves that EvaluateAll adds again}
+      \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+    \EndIf
+  \EndWhile
+  \State \Return $P$ \Comment{no improving move in the whole neighborhood: local optimum}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Two details are needed to make the advised algorithm work:
+\begin{itemize}
+  \item When no applicable move is left, $\mathit{LM}$ still holds the moves whose edges exist in
+        different relative directions. EvaluateAll adds every one of them again (both of their edges
+        are in the cycle, and both relative directions are evaluated), so $\mathit{LM}$ is emptied
+        before it. Otherwise each such move would be in $\mathit{LM}$ once more after every evaluation.
+  \item For the same reason $\mathit{LM}$ never becomes empty at the end: the inverted moves can stay
+        in it forever. The search stops when an evaluation of all moves finds no applicable improving
+        move, which is exactly a local optimum of the whole neighborhood.
+\end{itemize}
+Right after EvaluateAll, $\mathit{LM}$ holds all improving applicable moves, so the first move taken
+from it is the best move of the neighborhood, as in the baseline. The next moves are the best of the
+saved ones that are still applicable. Moves that only became possible because of the applied moves
+(new edges, a node that left the solution) are not in $\mathit{LM}$ until the next EvaluateAll, so
+these steps are not always the steepest ones, and the search can follow a different path than the
+baseline.
+
+\subsection*{Random solution}
+\begin{algorithm}[H]
+\caption{Random solution}
+\begin{algorithmic}[1]
+\Function{RandomSolution}{$n$}
+  \State \Return $k$ distinct nodes drawn uniformly at random, in random order
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Multiple start local search (MSLS)}
+MSLS runs the basic local search (SteepestLM) from many independent random solutions and returns the
+best local optimum. One run of MSLS performs 400 runs of the basic local search.
+
+\begin{algorithm}[H]
+\caption{Multiple start local search}
+\begin{algorithmic}[1]
+\Function{MSLS}{$D, \mathit{cost}, N$} \Comment{$N = 400$}
+  \State $P^* \gets$ none, $f^* \gets \infty$
+  \For{$t = 1, \dots, N$}
+    \State $P_0 \gets$ \Call{RandomSolution}{$n$}
+    \State $P \gets$ \Call{SteepestLM}{$D, \mathit{cost}, P_0$}
+    \If{$f(P) < f^*$}
+      \State $P^* \gets P$, $f^* \gets f(P)$
+    \EndIf
+  \EndFor
+  \State \Return $P^*$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Perturbation}
+The perturbation changes both parts of a solution: the order of the selected nodes and the set of
+selected nodes. It is applied to a local optimum $P$ and consists of two steps:
+\begin{enumerate}
+  \item \textbf{Double bridge.} Three different cut positions $1 \le p_1 < p_2 < p_3 \le k - 1$ are
+        drawn uniformly at random, which splits the cycle into four parts
+        $A = (P_0, \dots, P_{p_1 - 1})$, $B = (P_{p_1}, \dots, P_{p_2 - 1})$,
+        $C = (P_{p_2}, \dots, P_{p_3 - 1})$ and $E = (P_{p_3}, \dots, P_{k-1})$. The new cycle is
+        $A\,C\,B\,E$: the parts $B$ and $C$ swap places, without being reversed. This removes three
+        edges ($A$--$B$, $B$--$C$, $C$--$E$) and adds three new ones ($A$--$C$, $C$--$B$, $B$--$E$).
+        A single two-edges exchange changes only two edges, so the local search cannot simply undo
+        this step.
+  \item \textbf{Node exchanges.} $r = 10$ different positions of the cycle are drawn, and the nodes at
+        these positions are replaced by $r$ different not selected nodes, also drawn uniformly at
+        random. The new nodes take exactly the places of the removed ones.
+\end{enumerate}
+The result always has $k$ different nodes, so it is a feasible solution. The strength $r = 10$ was
+chosen in a preliminary experiment (below): without node exchanges the search mostly reorders the same
+set of nodes, while too many exchanges ($r \ge 16$) destroy so much of the local optimum that ILS
+starts to behave like a restart from a random solution.
+
+\begin{algorithm}[H]
+\caption{Perturbation}
+\begin{algorithmic}[1]
+\Function{Perturb}{$P, r$} \Comment{$r = 10$}
+  \State $p_1 < p_2 < p_3 \gets$ 3 different random positions from $1, \dots, k - 1$
+  \State $P \gets (P_0, \dots, P_{p_1 - 1}),\ (P_{p_2}, \dots, P_{p_3 - 1}),\ (P_{p_1}, \dots, P_{p_2 - 1}),\ (P_{p_3}, \dots, P_{k-1})$
+         \Comment{$A\,C\,B\,E$}
+  \State $F \gets$ nodes not in $P$
+  \State $I \gets$ $r$ different random positions from $0, \dots, k - 1$
+  \State $V \gets$ $r$ different random nodes from $F$
+  \ForAll{pairs $(i, v)$ of $I$ and $V$}
+    \State $P_i \gets v$
+  \EndFor
+  \State \Return $P$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Iterated local search (ILS)}
+ILS starts from one random solution improved by the basic local search. In every iteration the current
+solution is perturbed and improved again by the basic local search, and the new local optimum replaces
+the current solution if it is not worse. Accepting equal solutions lets the search move between local
+optima of the same value. The search stops when the time limit is reached, which is the average
+running time of MSLS on the same instance. The time is checked before each perturbation, so a run
+can exceed the limit by at most one local search.
+
+\begin{algorithm}[H]
+\caption{Iterated local search}
+\begin{algorithmic}[1]
+\Function{ILS}{$D, \mathit{cost}, T$} \Comment{$T$ = average time of MSLS}
+  \State $P_0 \gets$ \Call{RandomSolution}{$n$}
+  \State $P \gets$ \Call{SteepestLM}{$D, \mathit{cost}, P_0$}
+  \State $\mathit{runs} \gets 1$
+  \While{elapsed time $< T$}
+    \State $Q \gets$ \Call{Perturb}{$P, 10$}
+    \State $P' \gets$ \Call{SteepestLM}{$D, \mathit{cost}, Q$}
+    \State $\mathit{runs} \gets \mathit{runs} + 1$
+    \If{$f(P') \le f(P)$}
+      \State $P \gets P'$
+    \EndIf
+  \EndWhile
+  \State \Return $P$, $\mathit{runs}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+The current solution is always the best one found so far, because only solutions that are not worse
+are accepted.
+
+\subsection*{The experiment}
+\begin{algorithm}[H]
+\caption{Computational experiment (for each instance)}
+\begin{algorithmic}[1]
+\For{$t = 1, \dots, 20$} \Comment{random generator with seed 42}
+  \State run \Call{MSLS}{$D, \mathit{cost}, 400$}, measure its time
+  \State check the result ($k$ nodes, no node twice), compute its objective
+\EndFor
+\State $T \gets$ average time of the 20 runs of MSLS
+\For{$t = 1, \dots, 20$} \Comment{random generator with seed 43}
+  \State run \Call{ILS}{$D, \mathit{cost}, T$}, measure its time and count the runs of SteepestLM
+  \State check the result, compute its objective
+\EndFor
+\State report min / avg / max of the objective, of the time and of the number of local search runs
+\end{algorithmic}
+\end{algorithm}
+
+% ---------------------------------------------------------------
+\section{Results of the computational experiment}
+Each of the two methods was run 20 times on each instance. A single run of MSLS returns the best
+solution of its 400 runs of local search, a single run of ILS the best (current) solution at the end
+of its time limit. For comparison the tables also contain the best construction heuristics (Lab~2)
+and the best versions of local search (Labs~3--5), each with 200 runs, taken from the previous
+reports. Cells are av (min -- max), the best average in each column is in bold.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Greedy cycle weighted & 73353.5 (72011 -- 75532) & 57863.3 (52731 -- 63370) \\
+NN (any position) weighted & 75549.4 (72419 -- 78504) & 55698.9 (50485 -- 61406) \\
+\midrule
+LS steepest, two-edges, random start & 76184.6 (73961 -- 80047) & 52685.1 (50411 -- 56416) \\
+LS greedy, two-edges, random start & 76244.7 (74219 -- 80265) & 52976.4 (50642 -- 57138) \\
+LS steepest, two-edges, greedy start & 73003.8 (71955 -- 74861) & 53092.0 (49346 -- 60354) \\
+LS greedy, two-edges, greedy start & 72976.0 (71955 -- 74861) & 53163.3 (49978 -- 60506) \\
+LS steepest, candidate moves, random start & 80258.1 (76094 -- 84534) & 52676.1 (50397 -- 56560) \\
+LS steepest, candidate moves, greedy start & 73181.4 (71996 -- 75409) & 53196.9 (49719 -- 60608) \\
+LS steepest, list of moves, random start & 76242.2 (73988 -- 78808) & 52567.5 (50552 -- 55543) \\
+\midrule
+MSLS (400 $\times$ LS) & 73546.5 (72543 -- 74066) & 50163.9 (49577 -- 50642) \\
+ILS & \textbf{71672.1 (71484 -- 71987)} & \textbf{48326.7 (48167 -- 48613)} \\
+\bottomrule
+\end{tabular}
+\caption{Objective function.}
+\end{table}
+
+Running times are in milliseconds per run (one solution), measured with \texttt{time.perf\_counter}.
+For the local search methods of the previous labs only the local search is timed; for MSLS and ILS the
+whole run is timed, including the random starting solutions. The times of the previous methods come
+from the previous reports.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Greedy cycle weighted & 61.05 (59.46 -- 63.09) & 61.56 (59.48 -- 79.57) \\
+NN (any position) weighted & 62.86 (60.01 -- 75.05) & 63.48 (59.97 -- 76.70) \\
+\midrule
+LS steepest, two-edges, random start & 645.87 (571.26 -- 766.36) & 647.99 (547.22 -- 902.46) \\
+LS greedy, two-edges, random start & 129.22 (110.21 -- 165.52) & 136.95 (108.84 -- 257.82) \\
+LS steepest, two-edges, greedy start & 32.77 (8.96 -- 96.02) & 99.84 (27.03 -- 231.30) \\
+LS greedy, two-edges, greedy start & 26.02 (11.07 -- 109.80) & 43.03 (18.92 -- 80.65) \\
+LS steepest, candidate moves, random start & 134.79 (115.00 -- 199.18) & 129.08 (110.47 -- 145.31) \\
+LS steepest, candidate moves, greedy start & 4.54 (1.69 -- 12.69) & 18.56 (2.97 -- 40.02) \\
+LS steepest, list of moves, random start & 32.98 (26.49 -- 62.26) & 37.76 (26.09 -- 75.27) \\
+\midrule
+MSLS (400 $\times$ LS) & 14859 (14185 -- 15785) & 14110 (13989 -- 14633) \\
+ILS & 14866 (14859 -- 14879) & 14118 (14111 -- 14126) \\
+\bottomrule
+\end{tabular}
+\caption{Running time [ms].}
+\end{table}
+The time limit of ILS was the average time of MSLS: 14\,859\,ms for TSPA and 14\,110\,ms for TSPB.
+
+\subsection*{Number of runs of the basic local search in ILS}
+Each run of ILS includes the first local search from the random solution. MSLS always performs 400.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+MSLS & 400 & 400 \\
+ILS & 941.0 (888 -- 987) & 940.9 (922 -- 965) \\
+\bottomrule
+\end{tabular}
+\caption{Number of runs of the basic local search per run, av (min -- max).}
+\end{table}
+
+\subsection*{Strength of the perturbation}
+Preliminary experiment (script \texttt{tune\_perturbation.py}): ILS with the double bridge followed by
+$r$ node exchanges, 2 runs for each value of $r$, with a time limit of 14\,s (close to the running time
+of MSLS). The values are the objectives of the two runs and, in brackets, their numbers of local search
+runs. Because the runs are limited by time, repeating the experiment gives slightly different numbers.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rcc}
+\toprule
+$r$ & TSPA & TSPB \\
+\midrule
+0 & 72004, 71982 (987, 1174) & 49166, 48200 (1180, 1171) \\
+2 & 71793, 71662 (962, 1074) & 49243, 48218 (1179, 1046) \\
+4 & 71875, 71730 (949, 1000) & 48653, 48164 (1071, 1059) \\
+8 & 71734, 71553 (870, 880) & 48457, 48150 (955, 952) \\
+12 & 71534, 71497 (803, 828) & 48412, 48216 (855, 881) \\
+16 & 71503, 71752 (742, 758) & 48507, 48328 (764, 779) \\
+24 & 72118, 71973 (636, 626) & 48730, 48861 (649, 651) \\
+\bottomrule
+\end{tabular}
+\end{table}
+The best values were obtained for $r$ between 8 and 12 (lowest mean of the two runs: $r = 12$ for
+TSPA, $r = 8$ for TSPB), so the final experiment uses $r = 10$. A stronger perturbation also makes every
+local search longer, so fewer of them fit in the time limit.
+
+% ---------------------------------------------------------------
+\section{Visualization of the best solutions}
+Each panel shows the best solution of one method. Selected nodes are filled, and both their size
+and color show the node cost (bigger and darker means more expensive). Nodes that are not selected
+are drawn as hollow grey circles, with size still showing their cost. Plots of the previous methods
+are in the previous reports.
+
+\subsection*{TSPA}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{plots/TSPA_msls.png}
+  \includegraphics[width=0.85\textwidth]{plots/TSPA_ils.png}
+\end{figure}
+\subsection*{TSPB}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{plots/TSPB_msls.png}
+  \includegraphics[width=0.85\textwidth]{plots/TSPB_ils.png}
+\end{figure}
+
+% ---------------------------------------------------------------
+\section{Best solutions}
+Lists of node indices, starting from 0, in the order they are visited. The cycle closes from the
+last node back to the first. Best solutions of the previous methods are listed in the previous
+reports.
+
+\subsection*{TSPA}
+\textbf{MSLS} (objective 72543)
+\nodelist{158, 58, 84, 134, 72, 176, 174, 85, 1, 169, 3, 50, 93, 113, 89, 42, 106, 150, 151, 57, 107, 88, 78, 193, 153, 170, 159, 130, 47, 37, 147, 101, 29, 178, 184, 136, 186, 164, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 73, 135, 45, 144, 67, 16, 51, 156, 35, 185, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 108, 152, 100, 90, 123, 83, 160, 49, 11, 63, 149, 116, 168, 95, 97, 127, 69, 92, 171, 2, 189, 187, 30, 141, 87, 98, 114, 181, 192}
+
+\textbf{ILS} (objective 71484)
+\nodelist{16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 174, 85, 93, 50, 3, 169, 1, 164, 186, 136, 184, 178, 29, 101, 147, 47, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 151, 42, 89, 113, 106, 150, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 87, 141, 30, 187, 189, 2, 171, 104, 129, 69, 127, 97, 160, 83, 123, 100, 152, 108, 49, 168, 63, 149, 116, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 102, 185, 35, 156, 51}
+
+\subsection*{TSPB}
+\textbf{MSLS} (objective 49577)
+\nodelist{94, 105, 196, 114, 10, 127, 129, 90, 153, 14, 2, 20, 74, 171, 39, 99, 88, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 11, 27, 3, 184, 173, 151, 122, 117, 46, 72, 120, 8, 133, 136, 172, 160, 69, 189, 183, 130, 191, 30, 21, 38, 154, 140, 47, 64, 40, 155, 71, 60, 157, 45, 134, 175, 36, 197, 132, 29, 6, 180, 115, 170, 97, 26, 125, 177, 158, 145, 28, 149, 116, 147, 121, 198, 96, 48, 89, 57, 185, 76, 162, 192, 54, 187, 70, 190, 81}
+
+\textbf{ILS} (objective 48167)
+\nodelist{121, 198, 96, 48, 89, 57, 190, 70, 187, 81, 94, 105, 61, 196, 114, 10, 78, 54, 162, 192, 80, 127, 129, 90, 153, 14, 2, 20, 74, 17, 171, 99, 88, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 76, 27, 151, 3, 184, 86, 46, 72, 117, 8, 120, 133, 136, 172, 160, 69, 183, 30, 21, 38, 47, 140, 154, 26, 125, 177, 170, 115, 155, 71, 40, 60, 157, 45, 134, 175, 36, 197, 6, 29, 132, 103, 178, 65, 145, 28, 149, 13, 146, 37, 116, 147, 42}
+
+% ---------------------------------------------------------------
+\section{Solution checker}
+All four best solutions were checked with the provided solution checker
+(\texttt{Solution checker.xlsx}), and every objective value matches. Our code additionally checks
+every generated solution for the number of nodes and for repeated nodes.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llrrc}
+\toprule
+Instance & Method & Our objective & Checker objective & Match \\
+\midrule
+TSPA & MSLS & 72543 & 72543 & yes \\
+TSPA & ILS & 71484 & 71484 & yes \\
+TSPB & MSLS & 49577 & 49577 & yes \\
+TSPB & ILS & 48167 & 48167 & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Conclusions}
+\begin{itemize}
+  \item ILS is clearly better than MSLS in the same running time: the average objective is 2.5\%
+        lower on TSPA (71\,672.1 vs.\ 73\,546.5) and 3.7\% lower on TSPB (48\,326.7 vs.\ 50\,163.9).
+        The difference is not a matter of luck: even the worst of the 20 ILS runs (71\,987 and
+        48\,613) is better than the best MSLS run (72\,543 and 49\,577).
+  \item ILS gives the best results of all methods so far on both instances, also better than the best
+        single local search from the greedy solutions (72\,976.0 on TSPA) and than the best
+        construction heuristics. Its results are also very stable: the spread of the 20 runs is about
+        500 on both instances.
+  \item MSLS improves on a single local search from a random solution (73\,546.5 vs.\ 76\,242.2 on
+        TSPA, 50\,163.9 vs.\ 52\,567.5 on TSPB), but slowly: it only keeps the best of 400 independent
+        local optima, and every local search starts from scratch.
+  \item ILS performs more than twice as many local searches in the same time (about 941 vs.\ 400).
+        A perturbed local optimum is still a good solution, so the local search needs only about 28
+        applied moves to reach the next local optimum, while from a random solution it needs about
+        150 (measured on 100 perturbed solutions and in Lab~5). More
+        importantly, ILS keeps what it has learned: it searches around the best solution found so far
+        instead of starting from random points.
+  \item The strength of the perturbation matters. With the double bridge alone ($r = 0$) the set of
+        selected nodes hardly changes, and the results were among the weakest on both instances; with
+        too many exchanges ($r = 24$) ILS was also worse, as the perturbed solution is too far from the
+        local optimum and each local search takes longer. A medium strength ($r = 8$--$12$ node exchanges
+        plus the double bridge) worked best on both instances.
+\end{itemize}
+
+\end{document}
