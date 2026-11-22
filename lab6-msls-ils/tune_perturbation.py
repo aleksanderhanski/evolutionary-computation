@@ -13,7 +13,7 @@ from msls_ils import ils
 
 # preliminary experiment: strength of the perturbation (number of node exchanges after the
 # double bridge), 2 runs of ILS for each value, with roughly the MSLS running time as the limit
-TIME_LIMIT = 14  # [s]
+TIME_LIMIT = 24  # [s], close to the average running time of MSLS (23.6 s on TSPA, 23.8 s on TSPB)
 N_EXCHANGES = [0, 2, 4, 8, 12, 16, 24]
 
 if __name__ == "__main__":

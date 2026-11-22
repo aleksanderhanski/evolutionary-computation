@@ -184,10 +184,18 @@ the same $\Delta$. This is done for the starting solution and for every evaluati
 evaluation that is $k(n-k) = 10\,000$ inter-route moves and $2 \cdot 4\,850 = 9\,700$ two-edges
 exchanges.
 
+In the implementation, EvaluateAll goes through the same list of all moves as the baseline
+(Algorithm~5, built once per run) and computes every delta with the same functions
+as the baseline: one call of the Lab~3 function for the inter-route move or for the two-edges exchange
+per move, and one call of a function written in the same way for the inverted two-edges exchange. So
+one evaluated move costs the same in both methods, and the difference of their running times comes
+from the algorithm, not from the code.
+
 \begin{algorithm}[H]
 \caption{Evaluating all moves of the current solution}
 \begin{algorithmic}[1]
-\Function{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+\Function{EvaluateAll}{$D, \mathit{cost}, P, F$}
+  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
   \State $\mathit{applicable} \gets 0$ \Comment{added moves that can be applied now}
   \For{$i = 0, \dots, k - 1$}
     \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$
@@ -215,7 +223,7 @@ exchanges.
       \EndIf
     \EndFor
   \EndFor
-  \State \Return $\mathit{applicable}$
+  \State \Return $\mathit{applicable}, \mathit{LM}$
 \EndFunction
 \end{algorithmic}
 \end{algorithm}
@@ -231,10 +239,9 @@ evaluated, the search uses the deltas saved in earlier evaluations.
 \begin{algorithmic}[1]
 \Function{SteepestLM}{$D, \mathit{cost}, P$}
   \State $F \gets$ nodes not in $P$, $\mathit{pos}[v] \gets$ position of $v$ in $P$ or $-1$
-  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
-  \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \State $\mathit{applicable}, \mathit{LM} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F$}
   \While{$\mathit{applicable} > 0$}
-    \State $m^* \gets$ none, $K \gets [\,]$
+    \State $m^* \gets$ none, $K \gets [\,]$ \Comment{$K$: moves not applicable now, maybe later}
     \While{$\mathit{LM}$ is not empty} \Comment{from the best move}
       \State $m \gets$ take the best move out of $\mathit{LM}$
       \State $s \gets$ \Call{Check}{$P, \mathit{pos}, m$}
@@ -248,8 +255,8 @@ evaluated, the search uses the deltas saved in earlier evaluations.
     \If{$m^* \ne$ none}
       \State \Call{ApplyMove}{$P, \mathit{pos}, F, m^*$}
     \Else
-      \State $\mathit{LM} \gets$ empty \Comment{it held only moves that EvaluateAll adds again}
-      \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+      \State $\mathit{applicable}, \mathit{LM} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F$}
+      \Comment{replaces the old $\mathit{LM}$}
     \EndIf
   \EndWhile
   \State \Return $P$ \Comment{no improving move in the whole neighborhood: local optimum}
@@ -260,9 +267,10 @@ evaluated, the search uses the deltas saved in earlier evaluations.
 Two details are needed to make the advised algorithm work:
 \begin{itemize}
   \item When no applicable move is left, $\mathit{LM}$ still holds the moves whose edges exist in
-        different relative directions. EvaluateAll adds every one of them again (both of their edges
-        are in the cycle, and both relative directions are evaluated), so $\mathit{LM}$ is emptied
-        before it. Otherwise each such move would be in $\mathit{LM}$ once more after every evaluation.
+        different relative directions. EvaluateAll finds every one of them again (both of their edges
+        are in the cycle, and both relative directions are evaluated), so the new list it returns
+        replaces the old one instead of being added to it. Otherwise each such move would be in
+        $\mathit{LM}$ once more after every evaluation.
   \item For the same reason $\mathit{LM}$ never becomes empty at the end: the inverted moves can stay
         in it forever. The search stops when an evaluation of all moves finds no applicable improving
         move, which is exactly a local optimum of the whole neighborhood.
@@ -362,7 +370,8 @@ moves is built once and stays valid during the whole search.
 Both methods start from exactly the same 200 random solutions, which are also the random starting
 solutions of Labs~3 and~4. The baseline was run again on the same machine and in the same run as the
 new method, so their running times can be compared directly; it gives exactly the same solutions as
-in Labs~3 and~4.
+in Labs~3 and~4. Both methods compute the deltas with the same code (see EvaluateAll), so the
+comparison of their times shows the effect of the algorithm only.
 
 % ---------------------------------------------------------------
 \section{Results of the computational experiment}
@@ -437,8 +446,8 @@ LS greedy, two-edges, greedy start & 26.02 (11.07 -- 109.80) & 43.03 (18.92 -- 8
 LS steepest, candidate moves, random start & 134.79 (115.00 -- 199.18) & 129.08 (110.47 -- 145.31) \\
 LS steepest, candidate moves, greedy start & 4.54 (1.69 -- 12.69) & 18.56 (2.97 -- 40.02) \\
 \midrule
-Baseline (LS steepest, two-edges), random start & 645.87 (571.26 -- 766.36) & 647.99 (547.22 -- 902.46) \\
-LS steepest, list of moves, random start & 32.98 (26.49 -- 62.26) & 37.76 (26.09 -- 75.27) \\
+Baseline (LS steepest, two-edges), random start & 537.52 (458.69 -- 700.98) & 513.33 (452.84 -- 616.69) \\
+LS steepest, list of moves, random start & 65.86 (51.64 -- 112.03) & 66.51 (49.43 -- 109.29) \\
 \bottomrule
 \end{tabular}
 \caption{Running time [ms].}
@@ -557,20 +566,23 @@ TSPB & Steepest, list of moves, random start & 50552 & 50552 & yes \\
 % ---------------------------------------------------------------
 \section{Conclusions}
 \begin{itemize}
-  \item The list of improving moves makes the steepest local search about 17--20 times faster:
-        33.0\,ms instead of 645.9\,ms per run on TSPA and 37.8\,ms instead of 648.0\,ms on TSPB. The
-        slowest run of the new method (62\,ms and 75\,ms) is still about 9 and 7 times faster than
-        the fastest run of the baseline.
+  \item The list of improving moves makes the steepest local search about 7.7--8.2 times faster:
+        65.9\,ms instead of 537.5\,ms per run on TSPA and 66.5\,ms instead of 513.3\,ms on TSPB. Both
+        methods compute the deltas with the same code (the list of all moves and the delta functions of
+        the Lab~3 baseline), so this speed-up comes from the algorithm only. Even the slowest run of the
+        new method (112\,ms and 109\,ms) is about 4 times faster than the fastest run of the baseline
+        (459\,ms and 453\,ms).
   \item The speed-up comes from evaluating the whole neighborhood much less often: about 8.8
         evaluations of all moves per run instead of 133.7. One evaluation feeds on average about 19--20
         applied moves: a move only changes two or three edges of the solution, so many of the saved
         improving moves stay applicable with their saved deltas. The number of
         evaluated moves drops 11.3--11.5 times (about 174\,000 instead of 1\,987\,000).
-  \item The time drops more than the number of evaluated moves (17--20 vs.\ 11.3--11.5 times). Part
-        of that is the implementation: EvaluateAll computes the deltas directly in its loops, while the
-        baseline calls a function for every move. Browsing $\mathit{LM}$ is cheap in comparison:
-        about 80 browsed entries per applied move, against 19\,700 evaluated moves per evaluation of
-        all moves.
+  \item The time drops less than the number of evaluated moves (7.7--8.2 vs.\ 11.3--11.5 times),
+        because the list of moves has work that the baseline does not have: every improving move is
+        pushed into the heap, and before every applied move $\mathit{LM}$ is browsed (about 80 entries
+        per applied move, each taken out of the heap and checked, and the kept ones put back). Counted
+        per evaluated move, a run of the new method costs about 1.4--1.5 times as much as a run of the
+        baseline (381 vs.\ 271\,ns on TSPA, 378 vs.\ 258\,ns on TSPB).
   \item The quality stays the same: the average is 0.08\% worse on TSPA (76\,242.2 vs.\ 76\,184.6) and
         0.22\% better on TSPB (52\,567.5 vs.\ 52\,685.1), which is the best average of all methods so
         far on TSPB. The worst runs are better on both instances (78\,808 vs.\
@@ -586,8 +598,11 @@ TSPB & Steepest, list of moves, random start & 50552 & 50552 & yes \\
         became applicable only after another exchange reversed one of their edges. Without them these
         moves would only be found at the next evaluation of all moves.
   \item Compared with the candidate moves of Lab~4, each method against the baseline of its own run,
-        the list of moves gives a much bigger speed-up (17--20 times vs.\ about 3.5 times) and, unlike
-        the candidate moves, keeps the quality on TSPA, where candidate moves lost 5.3\%.
+        the list of moves evaluates fewer moves (11.3--11.5 vs.\ 8.5--8.7 times fewer than the
+        baseline), is faster relative to its baseline (7.7--8.2 vs.\ 3.5--3.6 times) and, unlike the
+        candidate moves, keeps the quality on TSPA, where candidate moves lost 5.3\%. The comparison of
+        the times is only approximate, because in Lab~4 generating the candidate moves made one
+        evaluated move more expensive than in the baseline.
 \end{itemize}
 
 \end{document}

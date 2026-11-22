@@ -59,7 +59,7 @@ search (MSLS) and iterated local search (ILS). Both use the same basic local sea
 local search with the list of improving moves $\mathit{LM}$ from Lab~5, with the neighborhood that was
 the best in Lab~3 (inter-route exchange of a selected and a not selected node, and intra-route
 two-edges exchange). It was the fastest version of steepest local search from random solutions
-(about 35\,ms per run instead of about 650\,ms) with the same quality, so many more local searches fit
+(about 66\,ms per run instead of about 510--540\,ms) with the same quality, so many more local searches fit
 into the same time.
 
 % ---------------------------------------------------------------
@@ -189,10 +189,15 @@ the same $\Delta$. This is done for the starting solution and for every evaluati
 evaluation that is $k(n-k) = 10\,000$ inter-route moves and $2 \cdot 4\,850 = 9\,700$ two-edges
 exchanges.
 
+In the implementation, EvaluateAll goes through the same list of all moves as the steepest local
+search of Lab~3 and computes every delta with the same functions (one function call per move), as in
+Lab~5. So the local search is not made faster by its code, only by its algorithm.
+
 \begin{algorithm}[H]
 \caption{Evaluating all moves of the current solution}
 \begin{algorithmic}[1]
-\Function{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+\Function{EvaluateAll}{$D, \mathit{cost}, P, F$}
+  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
   \State $\mathit{applicable} \gets 0$ \Comment{added moves that can be applied now}
   \For{$i = 0, \dots, k - 1$}
     \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$
@@ -220,7 +225,7 @@ exchanges.
       \EndIf
     \EndFor
   \EndFor
-  \State \Return $\mathit{applicable}$
+  \State \Return $\mathit{applicable}, \mathit{LM}$
 \EndFunction
 \end{algorithmic}
 \end{algorithm}
@@ -236,10 +241,9 @@ evaluated, the search uses the deltas saved in earlier evaluations.
 \begin{algorithmic}[1]
 \Function{SteepestLM}{$D, \mathit{cost}, P$}
   \State $F \gets$ nodes not in $P$, $\mathit{pos}[v] \gets$ position of $v$ in $P$ or $-1$
-  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
-  \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \State $\mathit{applicable}, \mathit{LM} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F$}
   \While{$\mathit{applicable} > 0$}
-    \State $m^* \gets$ none, $K \gets [\,]$
+    \State $m^* \gets$ none, $K \gets [\,]$ \Comment{$K$: moves not applicable now, maybe later}
     \While{$\mathit{LM}$ is not empty} \Comment{from the best move}
       \State $m \gets$ take the best move out of $\mathit{LM}$
       \State $s \gets$ \Call{Check}{$P, \mathit{pos}, m$}
@@ -253,8 +257,8 @@ evaluated, the search uses the deltas saved in earlier evaluations.
     \If{$m^* \ne$ none}
       \State \Call{ApplyMove}{$P, \mathit{pos}, F, m^*$}
     \Else
-      \State $\mathit{LM} \gets$ empty \Comment{it held only moves that EvaluateAll adds again}
-      \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+      \State $\mathit{applicable}, \mathit{LM} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F$}
+      \Comment{replaces the old $\mathit{LM}$}
     \EndIf
   \EndWhile
   \State \Return $P$ \Comment{no improving move in the whole neighborhood: local optimum}
@@ -265,9 +269,10 @@ evaluated, the search uses the deltas saved in earlier evaluations.
 Two details are needed to make the advised algorithm work:
 \begin{itemize}
   \item When no applicable move is left, $\mathit{LM}$ still holds the moves whose edges exist in
-        different relative directions. EvaluateAll adds every one of them again (both of their edges
-        are in the cycle, and both relative directions are evaluated), so $\mathit{LM}$ is emptied
-        before it. Otherwise each such move would be in $\mathit{LM}$ once more after every evaluation.
+        different relative directions. EvaluateAll finds every one of them again (both of their edges
+        are in the cycle, and both relative directions are evaluated), so the new list it returns
+        replaces the old one instead of being added to it. Otherwise each such move would be in
+        $\mathit{LM}$ once more after every evaluation.
   \item For the same reason $\mathit{LM}$ never becomes empty at the end: the inverted moves can stay
         in it forever. The search stops when an evaluation of all moves finds no applicable improving
         move, which is exactly a local optimum of the whole neighborhood.
@@ -423,7 +428,7 @@ LS steepest, candidate moves, greedy start & 73181.4 (71996 -- 75409) & 53196.9 
 LS steepest, list of moves, random start & 76242.2 (73988 -- 78808) & 52567.5 (50552 -- 55543) \\
 \midrule
 MSLS (400 $\times$ LS) & 73546.5 (72543 -- 74066) & 50163.9 (49577 -- 50642) \\
-ILS & \textbf{71672.1 (71484 -- 71987)} & \textbf{48326.7 (48167 -- 48613)} \\
+ILS & \textbf{71737.9 (71484 -- 72251)} & \textbf{48390.8 (48175 -- 48618)} \\
 \bottomrule
 \end{tabular}
 \caption{Objective function.}
@@ -443,21 +448,21 @@ Method & TSPA & TSPB \\
 Greedy cycle weighted & 61.05 (59.46 -- 63.09) & 61.56 (59.48 -- 79.57) \\
 NN (any position) weighted & 62.86 (60.01 -- 75.05) & 63.48 (59.97 -- 76.70) \\
 \midrule
-LS steepest, two-edges, random start & 645.87 (571.26 -- 766.36) & 647.99 (547.22 -- 902.46) \\
+LS steepest, two-edges, random start & 537.52 (458.69 -- 700.98) & 513.33 (452.84 -- 616.69) \\
 LS greedy, two-edges, random start & 129.22 (110.21 -- 165.52) & 136.95 (108.84 -- 257.82) \\
 LS steepest, two-edges, greedy start & 32.77 (8.96 -- 96.02) & 99.84 (27.03 -- 231.30) \\
 LS greedy, two-edges, greedy start & 26.02 (11.07 -- 109.80) & 43.03 (18.92 -- 80.65) \\
 LS steepest, candidate moves, random start & 134.79 (115.00 -- 199.18) & 129.08 (110.47 -- 145.31) \\
 LS steepest, candidate moves, greedy start & 4.54 (1.69 -- 12.69) & 18.56 (2.97 -- 40.02) \\
-LS steepest, list of moves, random start & 32.98 (26.49 -- 62.26) & 37.76 (26.09 -- 75.27) \\
+LS steepest, list of moves, random start & 65.86 (51.64 -- 112.03) & 66.51 (49.43 -- 109.29) \\
 \midrule
-MSLS (400 $\times$ LS) & 14859 (14185 -- 15785) & 14110 (13989 -- 14633) \\
-ILS & 14866 (14859 -- 14879) & 14118 (14111 -- 14126) \\
+MSLS (400 $\times$ LS) & 23599 (22906 -- 24477) & 23808 (22873 -- 25412) \\
+ILS & 23617 (23600 -- 23648) & 23824 (23810 -- 23849) \\
 \bottomrule
 \end{tabular}
 \caption{Running time [ms].}
 \end{table}
-The time limit of ILS was the average time of MSLS: 14\,859\,ms for TSPA and 14\,110\,ms for TSPB.
+The time limit of ILS was the average time of MSLS: 23\,599\,ms for TSPA and 23\,808\,ms for TSPB.
 
 \subsection*{Number of runs of the basic local search in ILS}
 Each run of ILS includes the first local search from the random solution. MSLS always performs 400.
@@ -469,7 +474,7 @@ Each run of ILS includes the first local search from the random solution. MSLS a
 Method & TSPA & TSPB \\
 \midrule
 MSLS & 400 & 400 \\
-ILS & 941.0 (888 -- 987) & 940.9 (922 -- 965) \\
+ILS & 701.8 (665 -- 728) & 760.7 (747 -- 781) \\
 \bottomrule
 \end{tabular}
 \caption{Number of runs of the basic local search per run, av (min -- max).}
@@ -477,7 +482,7 @@ ILS & 941.0 (888 -- 987) & 940.9 (922 -- 965) \\
 
 \subsection*{Strength of the perturbation}
 Preliminary experiment (script \texttt{tune\_perturbation.py}): ILS with the double bridge followed by
-$r$ node exchanges, 2 runs for each value of $r$, with a time limit of 14\,s (close to the running time
+$r$ node exchanges, 2 runs for each value of $r$, with a time limit of 24\,s (close to the running time
 of MSLS). The values are the objectives of the two runs and, in brackets, their numbers of local search
 runs. Because the runs are limited by time, repeating the experiment gives slightly different numbers.
 \begin{table}[H]
@@ -487,13 +492,13 @@ runs. Because the runs are limited by time, repeating the experiment gives sligh
 \toprule
 $r$ & TSPA & TSPB \\
 \midrule
-0 & 72004, 71982 (987, 1174) & 49166, 48200 (1180, 1171) \\
-2 & 71793, 71662 (962, 1074) & 49243, 48218 (1179, 1046) \\
-4 & 71875, 71730 (949, 1000) & 48653, 48164 (1071, 1059) \\
-8 & 71734, 71553 (870, 880) & 48457, 48150 (955, 952) \\
-12 & 71534, 71497 (803, 828) & 48412, 48216 (855, 881) \\
-16 & 71503, 71752 (742, 758) & 48507, 48328 (764, 779) \\
-24 & 72118, 71973 (636, 626) & 48730, 48861 (649, 651) \\
+0 & 72113, 72316 (821, 965) & 49246, 48200 (920, 894) \\
+2 & 71905, 71929 (792, 816) & 49638, 48218 (962, 930) \\
+4 & 71875, 71730 (770, 875) & 48840, 48164 (908, 916) \\
+8 & 71847, 71553 (768, 791) & 48457, 48174 (812, 803) \\
+12 & 71534, 71497 (711, 727) & 48476, 48216 (711, 753) \\
+16 & 71503, 71752 (651, 681) & 48507, 48328 (686, 696) \\
+24 & 72118, 71973 (597, 579) & 48730, 48866 (610, 604) \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -532,14 +537,14 @@ reports.
 \nodelist{158, 58, 84, 134, 72, 176, 174, 85, 1, 169, 3, 50, 93, 113, 89, 42, 106, 150, 151, 57, 107, 88, 78, 193, 153, 170, 159, 130, 47, 37, 147, 101, 29, 178, 184, 136, 186, 164, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 73, 135, 45, 144, 67, 16, 51, 156, 35, 185, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 108, 152, 100, 90, 123, 83, 160, 49, 11, 63, 149, 116, 168, 95, 97, 127, 69, 92, 171, 2, 189, 187, 30, 141, 87, 98, 114, 181, 192}
 
 \textbf{ILS} (objective 71484)
-\nodelist{16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 174, 85, 93, 50, 3, 169, 1, 164, 186, 136, 184, 178, 29, 101, 147, 47, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 151, 42, 89, 113, 106, 150, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 87, 141, 30, 187, 189, 2, 171, 104, 129, 69, 127, 97, 160, 83, 123, 100, 152, 108, 49, 168, 63, 149, 116, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 102, 185, 35, 156, 51}
+\nodelist{104, 171, 2, 189, 187, 30, 141, 87, 102, 185, 45, 73, 135, 114, 181, 192, 158, 58, 84, 134, 72, 176, 150, 106, 113, 89, 42, 151, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 47, 147, 101, 29, 178, 184, 136, 186, 164, 1, 169, 3, 50, 93, 85, 174, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 35, 156, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 116, 149, 63, 168, 49, 108, 152, 100, 123, 83, 160, 97, 127, 69, 129}
 
 \subsection*{TSPB}
 \textbf{MSLS} (objective 49577)
 \nodelist{94, 105, 196, 114, 10, 127, 129, 90, 153, 14, 2, 20, 74, 171, 39, 99, 88, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 11, 27, 3, 184, 173, 151, 122, 117, 46, 72, 120, 8, 133, 136, 172, 160, 69, 189, 183, 130, 191, 30, 21, 38, 154, 140, 47, 64, 40, 155, 71, 60, 157, 45, 134, 175, 36, 197, 132, 29, 6, 180, 115, 170, 97, 26, 125, 177, 158, 145, 28, 149, 116, 147, 121, 198, 96, 48, 89, 57, 185, 76, 162, 192, 54, 187, 70, 190, 81}
 
-\textbf{ILS} (objective 48167)
-\nodelist{121, 198, 96, 48, 89, 57, 190, 70, 187, 81, 94, 105, 61, 196, 114, 10, 78, 54, 162, 192, 80, 127, 129, 90, 153, 14, 2, 20, 74, 17, 171, 99, 88, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 76, 27, 151, 3, 184, 86, 46, 72, 117, 8, 120, 133, 136, 172, 160, 69, 183, 30, 21, 38, 47, 140, 154, 26, 125, 177, 170, 115, 155, 71, 40, 60, 157, 45, 134, 175, 36, 197, 6, 29, 132, 103, 178, 65, 145, 28, 149, 13, 146, 37, 116, 147, 42}
+\textbf{ILS} (objective 48175)
+\nodelist{97, 154, 140, 47, 38, 21, 30, 183, 69, 160, 172, 136, 133, 120, 8, 117, 72, 46, 86, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153, 182, 80, 127, 129, 90, 10, 114, 196, 61, 105, 94, 81, 190, 70, 187, 54, 192, 162, 76, 185, 57, 89, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 158, 177, 125, 170, 115, 180, 6, 29, 132, 197, 36, 175, 134, 45, 157, 60, 40, 71, 155}
 
 % ---------------------------------------------------------------
 \section{Solution checker}
@@ -556,7 +561,7 @@ Instance & Method & Our objective & Checker objective & Match \\
 TSPA & MSLS & 72543 & 72543 & yes \\
 TSPA & ILS & 71484 & 71484 & yes \\
 TSPB & MSLS & 49577 & 49577 & yes \\
-TSPB & ILS & 48167 & 48167 & yes \\
+TSPB & ILS & 48175 & 48175 & yes \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -565,17 +570,17 @@ TSPB & ILS & 48167 & 48167 & yes \\
 \section{Conclusions}
 \begin{itemize}
   \item ILS is clearly better than MSLS in the same running time: the average objective is 2.5\%
-        lower on TSPA (71\,672.1 vs.\ 73\,546.5) and 3.7\% lower on TSPB (48\,326.7 vs.\ 50\,163.9).
-        The difference is not a matter of luck: even the worst of the 20 ILS runs (71\,987 and
-        48\,613) is better than the best MSLS run (72\,543 and 49\,577).
+        lower on TSPA (71\,737.9 vs.\ 73\,546.5) and 3.5\% lower on TSPB (48\,390.8 vs.\ 50\,163.9).
+        The difference is not a matter of luck: even the worst of the 20 ILS runs (72\,251 and
+        48\,618) is better than the best MSLS run (72\,543 and 49\,577).
   \item ILS gives the best results of all methods so far on both instances, also better than the best
         single local search from the greedy solutions (72\,976.0 on TSPA) and than the best
-        construction heuristics. Its results are also very stable: the spread of the 20 runs is about
-        500 on both instances.
+        construction heuristics. Its results are also very stable: the 20 runs differ by at most 767 on
+        TSPA and 443 on TSPB.
   \item MSLS improves on a single local search from a random solution (73\,546.5 vs.\ 76\,242.2 on
         TSPA, 50\,163.9 vs.\ 52\,567.5 on TSPB), but slowly: it only keeps the best of 400 independent
         local optima, and every local search starts from scratch.
-  \item ILS performs more than twice as many local searches in the same time (about 941 vs.\ 400).
+  \item ILS performs 1.75--1.9 times as many local searches in the same time (702 and 761 vs.\ 400).
         A perturbed local optimum is still a good solution, so the local search needs only about 28
         applied moves to reach the next local optimum, while from a random solution it needs about
         150 (measured on 100 perturbed solutions and in Lab~5). More

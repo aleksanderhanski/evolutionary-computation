@@ -1,5 +1,11 @@
 import heapq
+import sys
 from itertools import count
+from pathlib import Path
+
+# the list of all moves and the delta functions of the steepest local search of Lab 3 (the baseline)
+sys.path.append(str(Path(__file__).resolve().parents[1] / "lab3-local-search"))
+from local_search import all_moves, inter_delta, edges_delta
 
 # A saved move is described by nodes and edges, not by positions in the path:
 # positions change after every applied move, the nodes of an edge do not.
@@ -76,47 +82,50 @@ def apply_move(path, pos, free, move):
         pos[path[t]] = t
 
 
-def evaluate_all(D, costs, path, free, LM, order):
-    # all moves applicable to the solution, and the two-edges exchanges also with relatively
-    # inverted edges; improving ones are added to LM
-    # returns (number of evaluated moves, number of added moves that are applicable now)
+def inverted_edges_delta(D, path, i, j):
+    # the edges a-na and b-nb of edges_delta (Lab 3) reconnected the other way: a-nb and na-b,
+    # i.e. the two-edges exchange with relatively inverted edges; written like edges_delta
     k = len(path)
+    a, na, b, nb = path[i], path[i + 1], path[j], path[(j + 1) % k]
+    return D[a][nb] + D[na][b] - D[a][na] - D[b][nb]
+
+
+def evaluate_all(D, costs, path, free, moves, order):
+    # all moves applicable to the solution, and the two-edges exchanges also with relatively
+    # inverted edges; improving ones are put into a new LM
+    # the moves and their deltas are computed exactly as in the steepest local search of Lab 3
+    # (the same list of all moves, one call of inter_delta / edges_delta per move), so one evaluated
+    # move costs the same as in the baseline
+    # returns (number of added moves that are applicable now, LM, number of evaluated moves)
+    k = len(path)
+    LM = []  # heap of (delta, insertion number, move): the best (most negative) on top
     evaluated = applicable = 0
 
-    # inter-route: every selected u (with neighbors p, nx) replaced by every not selected v
-    for i in range(k):
-        p, u, nx = path[i - 1], path[i], path[(i + 1) % k]
-        Dp, Dnx = D[p], D[nx]
-        removed = costs[u] + Dp[u] + Dnx[u]
-        for v in free:
-            delta = costs[v] + Dp[v] + Dnx[v] - removed
+    for kind, i, j in moves:
+        if kind == INTER:
+            # path[i] = u (with neighbors p, nx) replaced by free[j] = v
+            delta = inter_delta(D, costs, path, free, i, j)
+            evaluated += 1
             if delta < 0:
-                heapq.heappush(LM, (delta, next(order), (INTER, p, u, nx, v)))
+                move = (INTER, path[i - 1], path[i], path[(i + 1) % k], free[j])
+                heapq.heappush(LM, (delta, next(order), move))
                 applicable += 1
-        evaluated += len(free)
-
-    # two-edges exchange of a->na (position i) and b->nb (position j), in both relative directions:
-    #   (a, na, b, nb): adds a-b and na-nb, applicable now
-    #   (a, na, nb, b): adds a-nb and na-b, applicable after one of the two edges is reversed
-    for i in range(k):
-        a, na = path[i], path[(i + 1) % k]
-        Da, Dna = D[a], D[na]
-        d_a = Da[na]
-        for j in range(i + 2, k):
-            if i == 0 and j == k - 1:  # neighboring edges
-                continue
-            b, nb = path[j], path[(j + 1) % k]
-            removed = d_a + D[b][nb]
-            delta = Da[b] + Dna[nb] - removed
+        else:
+            # two-edges exchange of a->na (position i) and b->nb (position j), in both relative
+            # directions:
+            #   (a, na, b, nb): adds a-b and na-nb, applicable now
+            #   (a, na, nb, b): adds a-nb and na-b, applicable after one of the two edges is reversed
+            a, na, b, nb = path[i], path[i + 1], path[j], path[(j + 1) % k]
+            delta = edges_delta(D, path, i, j)
             if delta < 0:
                 heapq.heappush(LM, (delta, next(order), (INTRA, a, na, b, nb)))
                 applicable += 1
-            delta = Da[nb] + Dna[b] - removed
+            delta = inverted_edges_delta(D, path, i, j)
             if delta < 0:
                 heapq.heappush(LM, (delta, next(order), (INTRA, a, na, nb, b)))
             evaluated += 2
 
-    return evaluated, applicable
+    return applicable, LM, evaluated
 
 
 def lm_steepest(D, costs, path):
@@ -132,11 +141,11 @@ def lm_steepest(D, costs, path):
         pos[u] = i
     free = [v for v in range(n) if pos[v] < 0]
 
-    LM = []          # heap of (delta, insertion number, move): the best (most negative) on top
-    order = count()  # ties are broken by the insertion order
+    moves = all_moves(len(path), len(free), "edges")  # (kind, i, j) by positions, as in Lab 3
+    order = count()  # ties in LM are broken by the insertion order
     iterations = checked = 0
 
-    evaluated, applicable = evaluate_all(D, costs, path, free, LM, order)
+    applicable, LM, evaluated = evaluate_all(D, costs, path, free, moves, order)
     full_evaluations = 1
 
     while applicable > 0:
@@ -160,10 +169,9 @@ def lm_steepest(D, costs, path):
         else:
             # no applicable move in LM: evaluate all moves of the current solution.
             # LM now holds only moves whose edges exist in different relative directions,
-            # and the full evaluation adds each of them again, so LM is emptied first
+            # and the full evaluation finds each of them again, so the new LM replaces the old one
             # (otherwise every such move would be in LM many times)
-            LM.clear()
-            e, applicable = evaluate_all(D, costs, path, free, LM, order)
+            applicable, LM, e = evaluate_all(D, costs, path, free, moves, order)
             evaluated += e
             full_evaluations += 1
             # no applicable improving move in the whole neighborhood: local optimum
