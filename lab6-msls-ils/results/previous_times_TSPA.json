@@ -1,0 +1,47 @@
+{
+ "greedy_cycle_weighted": {
+  "time_min": 101.79553499619942,
+  "time_max": 118.68882799899438,
+  "time_avg": 104.81025819462957
+ },
+ "nn_any_position_weighted": {
+  "time_min": 113.24258300010115,
+  "time_max": 126.8383169954177,
+  "time_avg": 116.87546296991059
+ },
+ "ls_steepest_edges_random": {
+  "time_min": 409.69285299797775,
+  "time_max": 528.6862610082608,
+  "time_avg": 458.8160980450266
+ },
+ "ls_greedy_edges_random": {
+  "time_min": 73.40674300212413,
+  "time_max": 110.2572189993225,
+  "time_avg": 88.37669274544169
+ },
+ "ls_steepest_edges_greedy": {
+  "time_min": 4.917294994811527,
+  "time_max": 38.094768999144435,
+  "time_avg": 16.173898570341407
+ },
+ "ls_greedy_edges_greedy": {
+  "time_min": 6.62953699065838,
+  "time_max": 34.67605300829746,
+  "time_avg": 13.742391969935852
+ },
+ "ls_steepest_candidates_random": {
+  "time_min": 115.74292999284808,
+  "time_max": 147.89112700964324,
+  "time_avg": 130.12638124950172
+ },
+ "ls_steepest_candidates_greedy": {
+  "time_min": 1.4398190105566755,
+  "time_max": 10.798376009915955,
+  "time_avg": 3.863892560111708
+ },
+ "ls_steepest_lm_random": {
+  "time_min": 45.37690200959332,
+  "time_max": 89.10102299705613,
+  "time_avg": 56.66816092481895
+ }
+}

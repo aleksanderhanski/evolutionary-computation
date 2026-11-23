@@ -1,0 +1,771 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeLaTeX / LuaLaTeX / Tectonic
+\fi
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue!60!black}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+% a list of node indices, wrapped freely
+\newcommand{\nodelist}[1]{\par\nopagebreak{\small\ttfamily\raggedright #1\par}}
+
+\title{Lab 7: Large neighborhood search (LNS)}
+\author{Aleksander Hański, Kacper Kuźnik}
+\date{}
+
+\begin{document}
+\maketitle
+
+\textbf{Source code:}\\
+\url{https://github.com/aleksanderhanski/evolutionary-computation/tree/main/lab7-lns}
+
+% ---------------------------------------------------------------
+\section{Description of the problem}
+
+We are given a set of nodes. Each node has $x$ and $y$ coordinates in a plane and a cost. The goal
+is to select exactly 50\% of the nodes (rounded up if the number of nodes is odd) and form a
+Hamiltonian cycle through the selected nodes, so that the sum of the total length of the cycle and
+the total cost of the selected nodes is minimized.
+
+Distances between nodes are Euclidean distances rounded mathematically to integers. The distance
+matrix is computed once, right after reading an instance. The optimization methods only use the
+distance matrix and the vector of node costs, never the coordinates.
+
+For a solution given as an ordered list of nodes $(v_0, \dots, v_{k-1})$:
+\[
+  f(v_0, \dots, v_{k-1}) = \sum_{i=0}^{k-1} D[v_i][v_{(i+1) \bmod k}] + \sum_{i=0}^{k-1} \mathit{cost}[v_i]
+\]
+Both instances, TSPA and TSPB, have 200 nodes, so every solution contains $k = 100$ nodes.
+
+The goal of this lab is to implement large neighborhood search (LNS): the current solution is
+partly destroyed (30\% of its nodes are removed) and repaired by a greedy heuristic, optionally
+followed by local search, and the result replaces the current solution if it is better. We implement
+three destroy operators and two versions of LNS (with and without local search after the repair), six
+versions in total, and compare them with multiple start local search (MSLS) and iterated local search
+(ILS) from Lab~6 in the same running time.
+
+The local search is the steepest local search with the list of improving moves from Lab~5 (also used
+by MSLS and ILS in Lab~6), and the repair is the best greedy heuristic of Lab~2.
+
+% ---------------------------------------------------------------
+\section{Pseudocode of the implemented algorithms}
+
+Notation: $D$ is the distance matrix, $\mathit{cost}$ the node costs, $n$ the number of nodes,
+$k = \lceil n/2 \rceil$. A solution is the cycle $P = (P_0, \dots, P_{k-1})$ of selected nodes,
+indices are taken modulo $k$, so $P_{i-1}$ and $P_{i+1}$ are the neighbors of $P_i$ in the cycle.
+$F$ is the list of not selected nodes. A move improves the solution if the change of the objective
+function $\Delta$ is negative. A move is never applied to compute its value: $\Delta$ is computed
+from the edges (and node costs) that the move removes and adds.
+
+During the search we keep $\mathit{pos}[v]$, the position of every node $v$ in $P$, with
+$\mathit{pos}[v] = -1$ if $v$ is not selected. With it we can check in constant time whether a node is
+selected, where it is, and which nodes are its neighbors. It is updated together with $P$ by every
+applied move.
+
+\subsection*{Local search: steepest local search with the list of moves (Lab~5)}
+For completeness we repeat the pseudocode of the local search from Lab~5. It is used by LNS, MSLS
+and ILS.
+
+\subsubsection*{Moves saved in LM}
+A move saved in $\mathit{LM}$ must still mean the same thing after other moves have been applied, and
+those moves change the positions of the nodes (a two-edges exchange reverses a part of the cycle).
+So a saved move is described by nodes and edges, never by positions:
+
+\textbf{Inter-route move} (inter, $p$, $u$, $x$, $v$): the selected node $u$ with the neighbors $p$
+and $x$ is replaced by the not selected node $v$. The edges $p$--$u$ and $u$--$x$ are removed,
+$p$--$v$ and $v$--$x$ are added.
+
+\textbf{Intra-route move, two-edges exchange} (intra, $a$, $a'$, $b$, $b'$): the edges $a \to a'$ and
+$b \to b'$ are removed and $a$--$b$, $a'$--$b'$ are added. The arrows give the directions of the two
+edges for which the move was evaluated. The two edges never share a node (neighboring edges are
+skipped, exchanging them does not change the solution).
+
+The delta of a move only depends on the nodes it names, so a saved delta stays correct as long as
+the move can be applied:
+\begin{align*}
+\Delta_{\mathrm{inter}} &= \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x] \\
+\Delta_{\mathrm{intra}} &= D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']
+\end{align*}
+$\mathit{LM}$ is a priority queue (binary heap) ordered by $\Delta$, so the best (most negative) saved
+move is always taken first. Moves with equal $\Delta$ are taken in the order they were added.
+
+\subsubsection*{Checking a saved move}
+For an edge $x$--$y$ we check its direction in the current cycle: $+1$ if $y$ follows $x$
+($P_{\mathit{pos}[x]+1} = y$), $-1$ if $y$ precedes $x$, and $0$ if there is no such edge.
+
+\begin{algorithm}[H]
+\caption{Checking whether a saved move can be applied}
+\begin{algorithmic}[1]
+\Function{Direction}{$P, \mathit{pos}, x, y$}
+  \If{$\mathit{pos}[x] < 0$ or $\mathit{pos}[y] < 0$} \Return $0$ \EndIf
+  \If{$P_{\mathit{pos}[x]+1} = y$} \Return $+1$ \EndIf
+  \If{$P_{\mathit{pos}[x]-1} = y$} \Return $-1$ \EndIf
+  \State \Return $0$
+\EndFunction
+\Statex
+\Function{Check}{$P, \mathit{pos}, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \If{$\mathit{pos}[u] < 0$ or $\mathit{pos}[v] \ge 0$} \Return remove
+      \Comment{$u$ left, or $v$ entered the solution}
+    \EndIf
+    \If{$\{P_{\mathit{pos}[u]-1}, P_{\mathit{pos}[u]+1}\} = \{p, x\}$} \Return apply \EndIf
+    \State \Return remove \Comment{an edge $p$--$u$ or $u$--$x$ no longer exists}
+  \EndIf
+  \State $m$ = (intra, $a$, $a'$, $b$, $b'$)
+  \State $d_1 \gets$ \Call{Direction}{$P, \mathit{pos}, a, a'$}, $d_2 \gets$ \Call{Direction}{$P, \mathit{pos}, b, b'$}
+  \If{$d_1 = 0$ or $d_2 = 0$} \Return remove \Comment{a removed edge no longer exists}
+  \EndIf
+  \If{$d_1 = d_2$} \Return apply \Comment{same relative direction, also both reversed}
+  \EndIf
+  \State \Return keep \Comment{different relative direction: not applicable now}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+These are the three situations from the lecture:
+\begin{itemize}
+  \item \textbf{A removed edge no longer exists} (at least one of them): the move is removed from
+        $\mathit{LM}$. For the inter-route move the same happens if $u$ is not selected any more or if
+        $v$ has already entered the solution.
+  \item \textbf{Both edges exist, but in different relative directions}, e.g.\ $a \to a'$ and
+        $b' \to b$. Adding $a$--$b$ and $a'$--$b'$ would split the cycle into two cycles, so the move
+        cannot be applied now. It stays in $\mathit{LM}$, because a later two-edges exchange can
+        reverse the part of the cycle that contains one of the edges, and then the move becomes
+        applicable. We do not apply it and browse $\mathit{LM}$ further.
+  \item \textbf{Both edges exist in the same relative direction}, as saved ($a \to a'$, $b \to b'$) or
+        both reversed ($a' \to a$, $b' \to b$): the move is applied and removed from $\mathit{LM}$. In
+        both cases it removes the same two edges and adds the same two edges, so $\Delta$ is the
+        saved one.
+\end{itemize}
+The two edges of an inter-route move both contain $u$, so they always have the same relative
+direction: $p \to u \to x$ and $x \to u \to p$ is the same move. For this move only the first and the
+third situation are possible.
+
+\begin{algorithm}[H]
+\caption{Applying a move}
+\begin{algorithmic}[1]
+\Function{ApplyMove}{$P, \mathit{pos}, F, m$}
+  \If{$m$ = (inter, $p$, $u$, $x$, $v$)}
+    \State $i \gets \mathit{pos}[u]$, $P_i \gets v$, $\mathit{pos}[v] \gets i$, $\mathit{pos}[u] \gets -1$
+    \State replace $v$ by $u$ in $F$
+  \Else \Comment{$m$ = (intra, $a$, $a'$, $b$, $b'$)}
+    \If{\Call{Direction}{$P, \mathit{pos}, a, a'$} $= +1$}
+      \State $i \gets \mathit{pos}[a]$, $j \gets \mathit{pos}[b]$ \Comment{edges $(P_i, P_{i+1}) = a \to a'$, $(P_j, P_{j+1}) = b \to b'$}
+    \Else
+      \State $i \gets \mathit{pos}[a']$, $j \gets \mathit{pos}[b']$ \Comment{edges $a' \to a$ and $b' \to b$}
+    \EndIf
+    \State $(i, j) \gets (\min(i, j), \max(i, j))$
+    \State reverse $P_{i+1}, \dots, P_j$
+    \For{$t = i + 1, \dots, j$}
+      \State $\mathit{pos}[P_t] \gets t$
+    \EndFor
+  \EndIf
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection*{Evaluating all moves, also with relatively inverted edges}
+For every pair of edges $a \to a'$, $b \to b'$ of the current cycle there are two ways to connect
+the four nodes again: $a$--$b$, $a'$--$b'$ (applicable now) and $a$--$b'$, $a'$--$b$ (applicable
+only after one of the two edges is reversed). The second one is the move
+(intra, $a$, $a'$, $b'$, $b$), whose edges have the relatively inverted direction. Both are
+evaluated and both are added to $\mathit{LM}$ if they improve the solution: after a later two-edges
+exchange reverses the part with exactly one of the edges, the second move becomes applicable with
+the same $\Delta$. This is done for the starting solution and for every evaluation of all moves. Per
+evaluation that is $k(n-k) = 10\,000$ inter-route moves and $2 \cdot 4\,850 = 9\,700$ two-edges
+exchanges.
+
+\begin{algorithm}[H]
+\caption{Evaluating all moves of the current solution}
+\begin{algorithmic}[1]
+\Function{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \State $\mathit{applicable} \gets 0$ \Comment{added moves that can be applied now}
+  \For{$i = 0, \dots, k - 1$}
+    \State $p \gets P_{i-1}$, $u \gets P_i$, $x \gets P_{i+1}$
+    \ForAll{$v \in F$}
+      \State $\Delta \gets \mathit{cost}[v] - \mathit{cost}[u] + D[p][v] + D[v][x] - D[p][u] - D[u][x]$
+      \If{$\Delta < 0$}
+        \State add (inter, $p$, $u$, $x$, $v$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+    \EndFor
+  \EndFor
+  \For{$i = 0, \dots, k - 1$}
+    \For{$j = i + 2, \dots, k - 1$}
+      \If{$i = 0$ and $j = k - 1$} \textbf{continue} \Comment{neighboring edges}
+      \EndIf
+      \State $a \gets P_i$, $a' \gets P_{i+1}$, $b \gets P_j$, $b' \gets P_{j+1}$
+      \State $\Delta \gets D[a][b] + D[a'][b'] - D[a][a'] - D[b][b']$
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b$, $b'$) with $\Delta$ to $\mathit{LM}$,
+               $\mathit{applicable} \gets \mathit{applicable} + 1$
+      \EndIf
+      \State $\Delta \gets D[a][b'] + D[a'][b] - D[a][a'] - D[b][b']$ \Comment{relatively inverted edges}
+      \If{$\Delta < 0$}
+        \State add (intra, $a$, $a'$, $b'$, $b$) with $\Delta$ to $\mathit{LM}$
+      \EndIf
+    \EndFor
+  \EndFor
+  \State \Return $\mathit{applicable}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection*{Steepest local search with the list of improving moves}
+We use the alternative algorithm advised in the assignment: moves are taken from $\mathit{LM}$ (the
+best applicable one first) as long as $\mathit{LM}$ has an applicable move, and all moves of the
+current solution are evaluated again only when it has none. After an applied move no new moves are
+evaluated, the search uses the deltas saved in earlier evaluations.
+
+\begin{algorithm}[H]
+\caption{Steepest local search with the list of improving moves}
+\begin{algorithmic}[1]
+\Function{SteepestLM}{$D, \mathit{cost}, P$}
+  \State $F \gets$ nodes not in $P$, $\mathit{pos}[v] \gets$ position of $v$ in $P$ or $-1$
+  \State $\mathit{LM} \gets$ empty priority queue ordered by $\Delta$
+  \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+  \While{$\mathit{applicable} > 0$}
+    \State $m^* \gets$ none, $K \gets [\,]$
+    \While{$\mathit{LM}$ is not empty} \Comment{from the best move}
+      \State $m \gets$ take the best move out of $\mathit{LM}$
+      \State $s \gets$ \Call{Check}{$P, \mathit{pos}, m$}
+      \If{$s$ = apply}
+        \State $m^* \gets m$, \textbf{break}
+      \ElsIf{$s$ = keep}
+        \State append $m$ to $K$
+      \EndIf \Comment{$s$ = remove: $m$ is dropped}
+    \EndWhile
+    \State put all moves of $K$ back into $\mathit{LM}$
+    \If{$m^* \ne$ none}
+      \State \Call{ApplyMove}{$P, \mathit{pos}, F, m^*$}
+    \Else
+      \State $\mathit{LM} \gets$ empty \Comment{it held only moves that EvaluateAll adds again}
+      \State $\mathit{applicable} \gets$ \Call{EvaluateAll}{$D, \mathit{cost}, P, F, \mathit{LM}$}
+    \EndIf
+  \EndWhile
+  \State \Return $P$ \Comment{no improving move in the whole neighborhood: local optimum}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+Two details are needed to make the advised algorithm work:
+\begin{itemize}
+  \item When no applicable move is left, $\mathit{LM}$ still holds the moves whose edges exist in
+        different relative directions. EvaluateAll adds every one of them again (both of their edges
+        are in the cycle, and both relative directions are evaluated), so $\mathit{LM}$ is emptied
+        before it. Otherwise each such move would be in $\mathit{LM}$ once more after every evaluation.
+  \item For the same reason $\mathit{LM}$ never becomes empty at the end: the inverted moves can stay
+        in it forever. The search stops when an evaluation of all moves finds no applicable improving
+        move, which is exactly a local optimum of the whole neighborhood.
+\end{itemize}
+Right after EvaluateAll, $\mathit{LM}$ holds all improving applicable moves, so the first move taken
+from it is the best move of the neighborhood, as in the baseline. The next moves are the best of the
+saved ones that are still applicable. Moves that only became possible because of the applied moves
+(new edges, a node that left the solution) are not in $\mathit{LM}$ until the next EvaluateAll, so
+these steps are not always the steepest ones, and the search can follow a different path than the
+baseline.
+
+\subsection*{Random solution}
+\begin{algorithm}[H]
+\caption{Random solution}
+\begin{algorithmic}[1]
+\Function{RandomSolution}{$n$}
+  \State \Return $k$ distinct nodes drawn uniformly at random, in random order
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Destroy operators}
+Every destroy operator removes $r = 30$ nodes, 30\% of the $k = 100$ selected nodes. The removed nodes
+become not selected, the other $70$ nodes stay in the solution in the same cyclic order. Besides the
+remaining nodes $R$, a destroy operator returns the \emph{gaps}: the places of $R$ where at least one
+node was removed. Gap $g$ lies between $R_{g-1}$ and $R_g$, and $g = 0$ between the last and the first
+node of $R$. Only the nearest neighbor repair uses the gaps.
+
+\begin{algorithm}[H]
+\caption{Removing the nodes at given positions}
+\begin{algorithmic}[1]
+\Function{RemovePositions}{$P, X$} \Comment{$X$: set of positions to remove}
+  \State $R \gets [\,]$, $G \gets \emptyset$, $\mathit{pending} \gets$ false
+  \For{$i = 0, \dots, k - 1$}
+    \If{$i \in X$}
+      \State $\mathit{pending} \gets$ true \Comment{a removed node since the last kept one}
+    \Else
+      \If{$\mathit{pending}$}
+        \State add $|R|$ to $G$, $\mathit{pending} \gets$ false
+      \EndIf
+      \State append $P_i$ to $R$
+    \EndIf
+  \EndFor
+  \If{$\mathit{pending}$} add $0$ to $G$ \Comment{removed nodes at the end: gap between $R_{|R|-1}$ and $R_0$}
+  \EndIf
+  \State \Return $R, G$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{1. Random nodes.} $r$ different positions of $P$ are drawn uniformly at random. The removed nodes
+are spread over the whole cycle (on average 21 separate places).
+
+\textbf{2. One subpath.} A start position $s$ is drawn uniformly at random, and the $r$ consecutive
+nodes $P_s, P_{s+1}, \dots, P_{s+r-1}$ (indices modulo $k$) are removed. This leaves one gap.
+
+\textbf{3. 3--5 subpaths.} The number of subpaths $m$ is drawn from $\{3, 4, 5\}$. Their lengths are
+random positive numbers that sum to $r$: $m - 1$ different cut points are drawn from $1, \dots, r - 1$.
+The subpaths are placed at random so that two of them are always separated by at least one kept node
+(otherwise they would form one longer subpath): each subpath starts right after a different one of
+the $k - r$ kept nodes, and the whole pattern is shifted along the cycle by a random offset. This
+always leaves exactly $m$ gaps.
+
+\begin{algorithm}[H]
+\caption{Destroy operators ($r = 30$)}
+\begin{algorithmic}[1]
+\Function{DestroyRandomNodes}{$P, r$}
+  \State $X \gets$ $r$ different random positions from $0, \dots, k - 1$
+  \State \Return \Call{RemovePositions}{$P, X$}
+\EndFunction
+\Statex
+\Function{DestroySubpath}{$P, r$}
+  \State $s \gets$ random position from $0, \dots, k - 1$
+  \State \Return \Call{RemovePositions}{$P, \{(s + t) \bmod k : t = 0, \dots, r - 1\}$}
+\EndFunction
+\Statex
+\Function{DestroySubpaths}{$P, r$}
+  \State $m \gets$ random number from $\{3, 4, 5\}$
+  \State $c_1 < \dots < c_{m-1} \gets$ $m - 1$ different random numbers from $1, \dots, r - 1$
+  \State $\ell_j \gets c_j - c_{j-1}$ for $j = 1, \dots, m$, with $c_0 = 0$, $c_m = r$
+    \Comment{lengths, $\sum \ell_j = r$}
+  \State $a_1 < \dots < a_m \gets$ $m$ different random numbers from $0, \dots, k - r - 1$
+  \State $L \gets [\,]$ \Comment{pattern of $k$ labels: kept / removed}
+  \For{$j = 0, \dots, k - r - 1$}
+    \State append kept to $L$
+    \If{$j = a_t$ for some $t$}
+      \State append $\ell_t$ times removed to $L$ \Comment{subpath $t$ right after kept node $j$}
+    \EndIf
+  \EndFor
+  \State $o \gets$ random offset from $0, \dots, k - 1$
+  \State \Return \Call{RemovePositions}{$P, \{i : L_{(i + o) \bmod k} = \text{removed}\}$}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Repair operator}
+The repair is the best greedy heuristic of Lab~2 for the given instance, the same as the greedy
+starting solutions in Labs~3 and~4: greedy cycle with the weighted criterion (2-regret + best change)
+for TSPA, and nearest neighbor (any position) with the weighted criterion for TSPB. The construction
+continues from the remaining nodes $R$ instead of from a single start node.
+
+The algorithm is exactly the one of Lab~2: the same deltas, the same choice of the node and of its
+place, and the same tie-breaking. Started from a single node it gives exactly the solutions of Lab~2
+(checked for all 200 start nodes of both heuristics on both instances).
+
+In every step both heuristics compute, for every not selected node $v$ and every place of the
+current (partial) solution, the change of the objective after inserting $v$ there (edge change plus
+$\mathit{cost}[v]$). For each node they take the best change $\Delta_1(v)$ and the second best
+$\Delta_2(v)$, and insert the node with the highest score $(\Delta_2(v) - \Delta_1(v)) - \Delta_1(v)$
+(regret minus best change, both with weight 1) at its best place. This is repeated until the solution
+has $k$ nodes again, so after the destroy step 30 nodes are inserted, not necessarily the removed ones.
+
+\begin{algorithm}[H]
+\caption{Weighted 2-regret insertion (repair)}
+\begin{algorithmic}[1]
+\Function{WeightedRegretRepair}{$D, \mathit{cost}, P, \mathit{cycle}$}
+  \While{$|P| < k$}
+    \State $F \gets$ nodes not in $P$
+    \If{$\mathit{cycle}$} \Comment{greedy cycle: $|P|$ places, between $P_{p-1}$ and $P_p$ (with $P_{-1} = P_{|P|-1}$)}
+      \State $\delta[p][v] \gets D[P_{p-1}][v] + D[v][P_p] - D[P_{p-1}][P_p] + \mathit{cost}[v]$
+        for $p = 0, \dots, |P| - 1$, $v \in F$
+    \Else \Comment{nearest neighbor: open path, $|P| + 1$ places, also before $P_0$ and after the last node}
+      \State $\delta[0][v] \gets D[v][P_0] + \mathit{cost}[v]$, $\delta[|P|][v] \gets D[P_{|P|-1}][v] + \mathit{cost}[v]$
+      \State $\delta[p][v] \gets D[P_{p-1}][v] + D[v][P_p] - D[P_{p-1}][P_p] + \mathit{cost}[v]$
+        for $p = 1, \dots, |P| - 1$, $v \in F$
+    \EndIf
+    \ForAll{$v \in F$}
+      \State $\Delta_1(v), \Delta_2(v) \gets$ the smallest and the second smallest $\delta[p][v]$ over all places $p$
+      \State $\mathit{score}(v) \gets (\Delta_2(v) - \Delta_1(v)) - \Delta_1(v)$
+    \EndFor
+    \State $v^* \gets$ the node with the highest score (ties: smaller $\Delta_1$)
+    \State insert $v^*$ at its best place $\arg\min_p \delta[p][v^*]$
+  \EndWhile
+  \State \Return $P$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Breaking the cycle for the nearest neighbor repair (TSPB).} The nearest neighbor heuristic
+builds an open path: the edge from the last node back to the first one only appears at the end. So
+before the repair the cycle of the remaining nodes is broken at one of the gaps, chosen uniformly at
+random: if it is gap $g$, the path is $R_g, R_{g+1}, \dots, R_{|R|-1}, R_0, \dots, R_{g-1}$. A gap is a
+place where nodes were removed, so the edge that disappears ($R_{g-1}$--$R_g$) is not an edge of the
+solution before the destroy step, and the repair can fill this place from both ends of the path.
+For the greedy cycle (TSPA) the remaining nodes stay a cycle and the gaps are not needed.
+
+\begin{algorithm}[H]
+\caption{Repair operators}
+\begin{algorithmic}[1]
+\Function{RepairGreedyCycle}{$D, \mathit{cost}, R, G$} \Comment{TSPA}
+  \State \Return \Call{WeightedRegretRepair}{$D, \mathit{cost}, R, \text{true}$}
+\EndFunction
+\Statex
+\Function{RepairNearestNeighbor}{$D, \mathit{cost}, R, G$} \Comment{TSPB}
+  \State $g \gets$ random gap from $G$
+  \State \Return \Call{WeightedRegretRepair}{$D, \mathit{cost}, (R_g, \dots, R_{|R|-1}, R_0, \dots, R_{g-1}), \text{false}$}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Large neighborhood search}
+The assignment's pseudocode accepts $y$ if $f(y) > f(x)$; we minimize, so $y$ is accepted if it is
+strictly better, $f(y) < f(x)$. Local search is always applied to the random starting solution; the
+two versions of LNS differ only in the local search after the repair. The stopping condition is the
+running time (time limit $T$, see the experiment). The time is checked before each iteration, so a run
+can exceed the limit by at most one iteration.
+
+\begin{algorithm}[H]
+\caption{Large neighborhood search}
+\begin{algorithmic}[1]
+\Function{LNS}{$D, \mathit{cost}, \mathit{Destroy}, \mathit{Repair}, \mathit{useLS}, T$}
+  \State $x_0 \gets$ \Call{RandomSolution}{$n$}
+  \State $x \gets$ \Call{SteepestLM}{$D, \mathit{cost}, x_0$} \Comment{always applied to the starting solution}
+  \State $\mathit{iterations} \gets 0$
+  \While{elapsed time $< T$}
+    \State $R, G \gets \mathit{Destroy}(x, 30)$
+    \State $y \gets \mathit{Repair}(D, \mathit{cost}, R, G)$
+    \If{$\mathit{useLS}$}
+      \State $y \gets$ \Call{SteepestLM}{$D, \mathit{cost}, y$}
+    \EndIf
+    \State $\mathit{iterations} \gets \mathit{iterations} + 1$
+    \If{$f(y) < f(x)$}
+      \State $x \gets y$
+    \EndIf
+  \EndWhile
+  \State \Return $x$, $\mathit{iterations}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+The current solution $x$ is always the best solution found so far.
+
+\subsection*{The experiment and the time limit}
+The time limit $T$ of every run of LNS is the average running time of MSLS in Lab~6: 23.60\,s on TSPA
+and 23.81\,s on TSPB, the same time as ILS got in Lab~6. MSLS, ILS and LNS were run on the same machine.
+
+\begin{algorithm}[H]
+\caption{Computational experiment (for each instance)}
+\begin{algorithmic}[1]
+\State $T \gets$ average running time of MSLS in Lab~6
+\ForAll{$\mathit{Destroy} \in$ \{\Call{DestroyRandomNodes}{}, \Call{DestroySubpath}{}, \Call{DestroySubpaths}{}\}}
+  \ForAll{$\mathit{useLS} \in$ \{false, true\}}
+    \For{$t = 1, \dots, 20$}
+      \State run \Call{LNS}{$D, \mathit{cost}, \mathit{Destroy}, \mathit{Repair}, \mathit{useLS}, T$}, measure its time
+      \State check the result ($k$ nodes, no node twice), compute its objective
+    \EndFor
+  \EndFor
+\EndFor
+\State report min / avg / max of the objective, of the time and of the number of iterations
+\end{algorithmic}
+\end{algorithm}
+$\mathit{Repair}$ is \Call{RepairGreedyCycle}{} for TSPA and \Call{RepairNearestNeighbor}{} for TSPB.
+The runs were made one after another, never in parallel, so they do not slow each other down.
+
+% ---------------------------------------------------------------
+\section{Results of the computational experiment}
+Each of the six versions of LNS was run 20 times on each instance. A single run returns the current
+(best) solution at the end of its time limit. For comparison the tables also contain the best
+construction heuristics (Lab~2) and the best versions of local search (Labs~3--5), each with 200 runs,
+and MSLS and ILS (Lab~6), each with 20 runs, taken from the previous reports. Cells are av (min -- max),
+the best average in each column is in bold. ``no LS'' and ``with LS'' mean LNS without and with the
+local search after the repair (the starting solution is always improved by local search).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Greedy cycle weighted & 73353.5 (72011 -- 75532) & 57863.3 (52731 -- 63370) \\
+NN (any position) weighted & 75549.4 (72419 -- 78504) & 55698.9 (50485 -- 61406) \\
+\midrule
+LS steepest, two-edges, random start & 76184.6 (73961 -- 80047) & 52685.1 (50411 -- 56416) \\
+LS greedy, two-edges, random start & 76244.7 (74219 -- 80265) & 52976.4 (50642 -- 57138) \\
+LS steepest, two-edges, greedy start & 73003.8 (71955 -- 74861) & 53092.0 (49346 -- 60354) \\
+LS greedy, two-edges, greedy start & 72976.0 (71955 -- 74861) & 53163.3 (49978 -- 60506) \\
+LS steepest, candidate moves, random start & 80258.1 (76094 -- 84534) & 52676.1 (50397 -- 56560) \\
+LS steepest, candidate moves, greedy start & 73181.4 (71996 -- 75409) & 53196.9 (49719 -- 60608) \\
+LS steepest, list of moves, random start & 76242.2 (73988 -- 78808) & 52567.5 (50552 -- 55543) \\
+\midrule
+MSLS (400 $\times$ LS) & 73546.5 (72543 -- 74066) & 50163.9 (49577 -- 50642) \\
+ILS & \textbf{71737.9 (71484 -- 72251)} & \textbf{48390.8 (48175 -- 48618)} \\
+\midrule
+LNS, random nodes, no LS & 72488.8 (71843 -- 73143) & 49302.1 (48259 -- 50013) \\
+LNS, random nodes, with LS & 72277.4 (71722 -- 72891) & 48941.4 (48221 -- 49567) \\
+LNS, one subpath, no LS & 72299.6 (71870 -- 72910) & 49739.8 (48882 -- 50734) \\
+LNS, one subpath, with LS & 72083.9 (71863 -- 72562) & 48789.1 (48324 -- 49213) \\
+LNS, several subpaths, no LS & 71824.1 (71704 -- 72180) & 48871.0 (48311 -- 49376) \\
+LNS, several subpaths, with LS & 71761.9 (71696 -- 71999) & 48541.1 (48216 -- 48871) \\
+\bottomrule
+\end{tabular}
+\caption{Objective function.}
+\end{table}
+
+Running times are in milliseconds per run (one solution), measured with \texttt{time.perf\_counter}.
+For the local search methods of the previous labs only the local search is timed; for MSLS, ILS and LNS
+the whole run is timed, including the random starting solution.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Greedy cycle weighted & 104.81 (101.80 -- 118.69) & 103.18 (99.74 -- 110.05) \\
+NN (any position) weighted & 116.88 (113.24 -- 126.84) & 106.37 (103.50 -- 115.12) \\
+\midrule
+LS steepest, two-edges, random start & 458.82 (409.69 -- 528.69) & 461.97 (402.60 -- 543.66) \\
+LS greedy, two-edges, random start & 88.38 (73.41 -- 110.26) & 90.31 (73.03 -- 126.98) \\
+LS steepest, two-edges, greedy start & 16.17 (4.92 -- 38.09) & 53.28 (15.06 -- 109.21) \\
+LS greedy, two-edges, greedy start & 13.74 (6.63 -- 34.68) & 25.69 (11.98 -- 49.32) \\
+LS steepest, candidate moves, random start & 130.13 (115.74 -- 147.89) & 128.64 (109.89 -- 145.63) \\
+LS steepest, candidate moves, greedy start & 3.86 (1.44 -- 10.80) & 16.21 (2.53 -- 35.88) \\
+LS steepest, list of moves, random start & 56.67 (45.38 -- 89.10) & 62.77 (41.56 -- 105.92) \\
+\midrule
+MSLS (400 $\times$ LS) & 23599 (22906 -- 24477) & 23808 (22873 -- 25412) \\
+ILS & 23617 (23600 -- 23648) & 23824 (23810 -- 23849) \\
+\midrule
+LNS, random nodes, no LS & 23621 (23599 -- 23646) & 23828 (23808 -- 23851) \\
+LNS, random nodes, with LS & 23627 (23600 -- 23655) & 23831 (23808 -- 23871) \\
+LNS, one subpath, no LS & 23623 (23605 -- 23643) & 23829 (23808 -- 23852) \\
+LNS, one subpath, with LS & 23629 (23601 -- 23663) & 23840 (23810 -- 23874) \\
+LNS, several subpaths, no LS & 23623 (23605 -- 23643) & 23835 (23816 -- 23850) \\
+LNS, several subpaths, with LS & 23630 (23602 -- 23654) & 23839 (23809 -- 23872) \\
+\bottomrule
+\end{tabular}
+\caption{Running time [ms].}
+\end{table}
+The time limit of ILS and of every version of LNS was the average time of MSLS: 23\,599\,ms for TSPA
+and 23\,808\,ms for TSPB. LNS exceeds it by about 20--30\,ms on average, less than one iteration.
+
+\subsection*{Number of iterations of the main loop}
+One iteration is one destroy and repair (and one local search in the versions with LS). The local search
+of the starting solution is not counted. For comparison, ILS performed 701.8 (665 -- 728) iterations on
+TSPA and 760.7 (747 -- 781) on TSPB in the same time.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+LNS, random nodes, no LS & 512.5 (497 -- 524) & 523.2 (517 -- 527) \\
+LNS, random nodes, with LS & 426.2 (313 -- 455) & 410.4 (386 -- 427) \\
+LNS, one subpath, no LS & 531.5 (522 -- 538) & 527.0 (517 -- 531) \\
+LNS, one subpath, with LS & 423.6 (405 -- 431) & 362.8 (350 -- 382) \\
+LNS, several subpaths, no LS & 533.2 (524 -- 540) & 527.5 (521 -- 536) \\
+LNS, several subpaths, with LS & 437.9 (430 -- 443) & 393.1 (381 -- 400) \\
+\bottomrule
+\end{tabular}
+\caption{Number of iterations of the main loop per run, av (min -- max).}
+\end{table}
+From these numbers, one iteration without local search (destroy, repair and computing the objective)
+takes about 23.6\,s / 526 $\approx$ 45\,ms on both instances, almost all of it the repair. With local
+search one iteration takes about 23.6\,s / 429 $\approx$ 55\,ms on TSPA and 23.8\,s / 389 $\approx$
+61\,ms on TSPB (averages over the three destroy operators), so the local search after the repair takes
+only about 10\,ms on TSPA and 16\,ms on TSPB. The solution after the repair is already good, so the local
+search needs few moves. In ILS one iteration (perturbation and local search) took about 34\,ms on TSPA
+and 31\,ms on TSPB. One run of random nodes with LS on TSPA (313 iterations) was clearly slower than the
+other 19 (all between 405 and 455). This was probably a temporary slowdown of the machine.
+
+\subsection*{How much one destroy and repair changes a solution}
+An additional analysis (script \texttt{analyze\_destroy.py}): starting from the six best solutions of
+each instance (one per version of LNS, so good solutions as at the end of a run), each destroy operator
+followed by the repair, without local search, was applied 10 times to each of them (60 times in total).
+The table shows the average fraction of the 30 removed nodes that the repair selected again, the average
+fraction of the 100 edges of $x$ that are still in $y$, the average change of the objective
+$f(y) - f(x)$, and how many of the 60 repaired solutions were better than $x$.
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llcccc}
+\toprule
+Instance & Destroy & Nodes selected again & Edges kept & $f(y) - f(x)$ & Improved \\
+\midrule
+TSPA & random nodes & 0.98 & 0.97 & 72 & 2 / 60 \\
+TSPA & one subpath & 0.92 & 0.90 & 527 & 0 / 60 \\
+TSPA & several subpaths & 0.94 & 0.93 & 340 & 0 / 60 \\
+\midrule
+TSPB & random nodes & 0.94 & 0.94 & 223 & 11 / 60 \\
+TSPB & one subpath & 0.72 & 0.80 & 2293 & 0 / 60 \\
+TSPB & several subpaths & 0.82 & 0.87 & 990 & 2 / 60 \\
+\bottomrule
+\end{tabular}
+\caption{Effect of one destroy and repair (without local search) on good solutions.}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Visualization of the best solutions}
+Each panel shows the best solution of one version of LNS. Selected nodes are filled, and both their
+size and color show the node cost (bigger and darker means more expensive). Nodes that are not selected
+are drawn as hollow grey circles, with size still showing their cost. Plots of the previous methods are
+in the previous reports.
+
+\subsection*{TSPA}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_random_nodes_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_random_nodes_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_subpath_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_subpath_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_subpaths_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_lns_subpaths_ls.png}
+\end{figure}
+\subsection*{TSPB}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_random_nodes_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_random_nodes_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_subpath_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_subpath_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_subpaths_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_lns_subpaths_ls.png}
+\end{figure}
+
+% ---------------------------------------------------------------
+\section{Best solutions}
+Lists of node indices, starting from 0, in the order they are visited. The cycle closes from the last
+node back to the first. Best solutions of the previous methods are listed in the previous reports.
+
+\subsection*{TSPA}
+\textbf{LNS, random nodes, no LS} (objective 71843)
+\nodelist{91, 157, 71, 4, 76, 132, 180, 28, 102, 185, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 174, 176, 150, 106, 151, 42, 89, 113, 93, 50, 3, 1, 85, 142, 164, 186, 136, 184, 178, 29, 101, 147, 37, 47, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 111, 192, 158, 134, 84, 58, 181, 114, 135, 73, 45, 87, 141, 30, 187, 189, 2, 171, 92, 69, 127, 97, 168, 116, 149, 63, 11, 49, 160, 83, 123, 100, 152, 108, 60, 31, 48, 80}
+
+\textbf{LNS, random nodes, with LS} (objective 71722)
+\nodelist{9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 35, 156, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 116, 149, 63, 168, 49, 108, 152, 100, 123, 83, 160, 97, 127, 69, 92, 171, 2, 189, 187, 30, 141, 87, 102, 185, 45, 73, 135, 114, 181, 58, 84, 134, 158, 192, 111, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 47, 147, 101, 29, 178, 184, 136, 186, 164, 142, 85, 1, 169, 3, 50, 93, 113, 89, 42, 151, 106, 150, 176, 174, 8, 54}
+
+\textbf{LNS, one subpath, no LS} (objective 71870)
+\nodelist{108, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 102, 185, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 142, 164, 186, 136, 163, 29, 101, 178, 1, 169, 3, 50, 93, 47, 130, 159, 146, 170, 75, 153, 193, 78, 88, 107, 64, 57, 182, 138, 151, 42, 89, 113, 106, 150, 174, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 87, 141, 30, 187, 189, 2, 171, 92, 69, 127, 97, 168, 116, 149, 63, 11, 49, 160, 83, 123, 100, 152}
+
+\textbf{LNS, one subpath, with LS} (objective 71863)
+\nodelist{131, 33, 9, 54, 8, 142, 164, 186, 136, 163, 29, 178, 1, 169, 3, 50, 93, 47, 130, 159, 146, 170, 75, 153, 193, 78, 88, 107, 64, 57, 182, 138, 151, 42, 89, 113, 106, 150, 174, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 185, 102, 87, 141, 30, 187, 189, 2, 171, 92, 69, 127, 97, 160, 83, 123, 100, 152, 108, 49, 11, 168, 63, 149, 116, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 156, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36}
+
+\textbf{LNS, several subpaths, no LS} (objective 71704)
+\nodelist{141, 30, 187, 189, 2, 171, 92, 69, 127, 97, 160, 83, 123, 100, 152, 108, 49, 11, 168, 63, 149, 116, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 156, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 142, 164, 186, 136, 184, 178, 29, 101, 1, 169, 3, 50, 93, 47, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 138, 151, 42, 89, 113, 106, 150, 174, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 185, 102, 87}
+
+\textbf{LNS, several subpaths, with LS} (objective 71696)
+\nodelist{171, 2, 189, 187, 30, 141, 87, 45, 73, 135, 114, 181, 192, 158, 58, 84, 134, 72, 176, 174, 150, 106, 113, 89, 42, 151, 138, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 93, 50, 3, 169, 1, 47, 37, 147, 101, 29, 178, 184, 136, 186, 164, 142, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 35, 185, 102, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 116, 149, 63, 168, 11, 49, 108, 152, 100, 123, 83, 160, 97, 127, 69}
+
+\subsection*{TSPB}
+\textbf{LNS, random nodes, no LS} (objective 48259)
+\nodelist{120, 72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 127, 80, 192, 162, 54, 78, 10, 114, 196, 61, 105, 94, 81, 70, 190, 104, 76, 185, 57, 89, 156, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 158, 177, 125, 170, 115, 180, 6, 29, 132, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 97, 154, 140, 47, 38, 21, 30, 183, 189, 69, 160, 172, 136, 133}
+
+\textbf{LNS, random nodes, with LS} (objective 48221)
+\nodelist{182, 80, 127, 129, 90, 10, 114, 196, 61, 105, 94, 81, 190, 70, 187, 54, 192, 162, 76, 185, 57, 89, 156, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 65, 178, 103, 132, 29, 6, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 115, 170, 177, 125, 26, 154, 140, 47, 38, 21, 30, 183, 69, 160, 172, 136, 133, 120, 72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153}
+
+\textbf{LNS, one subpath, no LS} (objective 48882)
+\nodelist{175, 134, 45, 157, 60, 40, 71, 155, 115, 170, 125, 26, 154, 140, 47, 38, 21, 30, 183, 168, 69, 160, 172, 136, 133, 120, 72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 179, 87, 82, 88, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 127, 80, 192, 162, 54, 78, 10, 114, 196, 61, 105, 94, 81, 70, 190, 104, 76, 185, 57, 89, 156, 48, 96, 198, 121, 50, 42, 147, 116, 37, 146, 13, 149, 28, 145, 65, 178, 103, 6, 29, 132, 174, 1}
+
+\textbf{LNS, one subpath, with LS} (objective 48324)
+\nodelist{105, 94, 81, 190, 70, 187, 54, 192, 162, 76, 185, 57, 89, 156, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 65, 178, 103, 132, 29, 6, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 115, 170, 177, 125, 26, 154, 140, 47, 38, 21, 30, 183, 189, 69, 160, 172, 136, 133, 120, 117, 72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 80, 127, 10, 114, 196}
+
+\textbf{LNS, several subpaths, no LS} (objective 48311)
+\nodelist{51, 85, 59, 73, 167, 181, 152, 34, 24, 67, 66, 27, 151, 3, 184, 46, 72, 120, 133, 136, 172, 160, 69, 168, 183, 30, 21, 38, 47, 140, 154, 26, 125, 170, 115, 155, 71, 40, 60, 157, 45, 134, 175, 62, 36, 197, 6, 29, 132, 103, 178, 65, 145, 28, 149, 13, 146, 37, 116, 147, 42, 121, 198, 96, 48, 156, 89, 57, 185, 76, 104, 190, 70, 81, 94, 105, 61, 196, 114, 10, 78, 54, 162, 192, 80, 127, 129, 90, 153, 14, 2, 20, 74, 17, 171, 99, 88, 179, 87, 82}
+
+\textbf{LNS, several subpaths, with LS} (objective 48216)
+\nodelist{72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 80, 127, 10, 114, 196, 61, 105, 94, 81, 190, 70, 187, 54, 192, 162, 76, 185, 57, 89, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 65, 178, 103, 132, 29, 6, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 97, 115, 170, 177, 125, 26, 154, 140, 47, 38, 21, 30, 183, 189, 69, 160, 172, 136, 133, 120}
+
+% ---------------------------------------------------------------
+\section{Solution checker}
+All twelve best solutions were checked with the provided checker
+(\texttt{Solution checker.xlsx}), and every objective value matches. Our code additionally checks
+every generated solution for the number of nodes and for repeated nodes.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrrc}
+\toprule
+Instance & Version of LNS & Our objective & Checker objective & Match \\
+\midrule
+TSPA & random nodes, no LS & 71843 & 71843 & yes \\
+TSPA & random nodes, with LS & 71722 & 71722 & yes \\
+TSPA & one subpath, no LS & 71870 & 71870 & yes \\
+TSPA & one subpath, with LS & 71863 & 71863 & yes \\
+TSPA & several subpaths, no LS & 71704 & 71704 & yes \\
+TSPA & several subpaths, with LS & 71696 & 71696 & yes \\
+TSPB & random nodes, no LS & 48259 & 48259 & yes \\
+TSPB & random nodes, with LS & 48221 & 48221 & yes \\
+TSPB & one subpath, no LS & 48882 & 48882 & yes \\
+TSPB & one subpath, with LS & 48324 & 48324 & yes \\
+TSPB & several subpaths, no LS & 48311 & 48311 & yes \\
+TSPB & several subpaths, with LS & 48216 & 48216 & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Conclusions}
+\begin{itemize}
+  \item All six versions of LNS are much better than MSLS in the same time (on TSPA 71\,761.9 to
+        72\,488.8 vs.\ 73\,546.5, on TSPB 48\,541.1 to 49\,739.8 vs.\ 50\,163.9), and better than all
+        construction heuristics and single local searches. Like ILS, LNS keeps improving one good
+        solution instead of starting from scratch.
+  \item The best version is LNS with several subpaths removed and with local search: 71\,761.9 on TSPA
+        and 48\,541.1 on TSPB. It is still slightly worse than ILS from Lab~6 (71\,737.9 and 48\,390.8):
+        by 0.03\% on TSPA, which is within the spread of the runs, and by 0.3\% on TSPB. The best single
+        solutions of ILS (71\,484 and 48\,175) are also better than the best of LNS (71\,696 and
+        48\,216). So in our experiment LNS does not beat ILS, but the best version comes close to it.
+  \item One reason is the number of iterations: LNS performs about 360--530 iterations, ILS about
+        700--760 local searches in the same time. Repairing 30 nodes with the weighted 2-regret
+        heuristic re-evaluates every insertion of every free node in each of the 30 steps, which costs
+        about 45\,ms, more than a whole iteration of ILS (perturbation and local search, about
+        31--34\,ms).
+  \item Removing several subpaths works best on both instances, with and without local search. The
+        analysis of one destroy and repair shows why. After removing random nodes the repair selects
+        98\% (TSPA) and 94\% (TSPB) of them again and 94--97\% of the edges stay, so the solution
+        hardly changes and LNS mostly searches very close to the current solution. Removing one subpath
+        of 30 nodes changes the most (on TSPB only 72\% of the removed nodes are selected again), but
+        the greedy repair of such a large hole is poor: it worsens the solution by 527 on TSPA and
+        2\,293 on TSPB on average. Several shorter subpaths are in between: they change more than random
+        nodes, while the repaired solutions are much closer to the current one than with one subpath.
+  \item Local search after the repair improved every destroy operator on both instances, although it
+        costs 17--31\% of the iterations. The gain is small for several subpaths on TSPA (71\,824.1 vs.\
+        71\,761.9) and large where the repair does the most damage: for one subpath on TSPB the average
+        drops from 49\,739.8 to 48\,789.1. The greedy repair only inserts nodes; it never moves the kept
+        nodes and never removes a badly placed node again, and the local search fixes these defects.
+        The local search is cheap here (about 10--16\,ms per iteration) because the repaired solution
+        is already close to a local optimum.
+  \item The difference between the versions with and without local search is larger on TSPB than on
+        TSPA for every destroy operator (330--951 vs.\ 62--216). On TSPB the repair also changes the
+        solution more and makes it worse by more (table above), so there is more for the local search
+        to fix.
+\end{itemize}
+
+\end{document}

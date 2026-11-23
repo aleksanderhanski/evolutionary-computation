@@ -73,6 +73,12 @@ if __name__ == "__main__":
         lab5 = json.load(f)
     previous = dict(lab5["previous"])
     previous.update(lab5["methods"])
+    # times of the previous methods measured again on this machine (retime_previous.py)
+    times_path = RESULTS_DIR / f"previous_times_{name}.json"
+    if times_path.exists():
+        with open(times_path) as f:
+            for method_name, times in json.load(f).items():
+                previous[method_name] = {**previous[method_name], **times}
 
     RESULTS_DIR.mkdir(exist_ok=True)
     with open(RESULTS_DIR / f"{name}.json", "w") as f:

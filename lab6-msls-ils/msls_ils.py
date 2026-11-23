@@ -19,8 +19,8 @@ def msls(D, costs, n_starts, rng):
 
 
 def perturb(path, n, rng, n_exchanges=10):
-    # 1) double bridge: the cycle A B C D is cut in 3 random places and reconnected as A C B D,
-    #    which changes 3 edges at once and cannot be undone by a single two-edges exchange
+    # 1) double bridge: the cycle S1 S2 S3 S4 is cut in 3 random places and reconnected as
+    #    S1 S3 S2 S4, which changes 3 edges at once and cannot be undone by a single two-edges exchange
     # 2) n_exchanges random selected nodes are replaced by random not selected nodes
     k = len(path)
     p1, p2, p3 = sorted(rng.choice(range(1, k), size=3, replace=False))
