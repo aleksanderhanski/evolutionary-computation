@@ -1,0 +1,499 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeLaTeX / LuaLaTeX / Tectonic
+\fi
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue!60!black}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+% a list of node indices, wrapped freely
+\newcommand{\nodelist}[1]{\par\nopagebreak{\small\ttfamily\raggedright #1\par}}
+
+\title{Lab 9: Hybrid evolutionary algorithm (HEA)}
+\author{Aleksander Hański, Kacper Kuźnik}
+\date{}
+
+\begin{document}
+\maketitle
+
+\textbf{Source code:}\\
+\url{https://github.com/aleksanderhanski/evolutionary-computation/tree/main/lab9-hybrid-evol-algo}
+
+% ---------------------------------------------------------------
+\section{Description of the problem}
+
+We are given a set of nodes. Each node has $x$ and $y$ coordinates in a plane and a cost. The goal
+is to select exactly 50\% of the nodes (rounded up if the number of nodes is odd) and form a
+Hamiltonian cycle through the selected nodes, so that the sum of the total length of the cycle and
+the total cost of the selected nodes is minimized.
+
+Distances between nodes are Euclidean distances rounded mathematically to integers. The distance
+matrix is computed once, right after reading an instance. The optimization methods only use the
+distance matrix and the vector of node costs, never the coordinates.
+
+For a solution given as an ordered list of nodes $(v_0, \dots, v_{k-1})$:
+\[
+  f(v_0, \dots, v_{k-1}) = \sum_{i=0}^{k-1} D[v_i][v_{(i+1) \bmod k}] + \sum_{i=0}^{k-1} \mathit{cost}[v_i]
+\]
+Both instances, TSPA and TSPB, have 200 nodes, so every solution contains $k = 100$ nodes.
+
+The goal of this lab is to implement a hybrid evolutionary algorithm (HEA): a steady state
+evolutionary algorithm with an elite population of 20 local optima, in which every offspring of a
+recombination is (optionally) improved by local search. We implement the two proposed recombination
+operators and compare the algorithm with multiple start local search (MSLS) and iterated local search
+(ILS) from Lab~6 and large neighborhood search (LNS) from Lab~7 in the same running time.
+
+The local search is the steepest local search with the list of improving moves from Lab~5 (also used
+by MSLS, ILS and LNS), and the repair in operator~2 is the repair of LNS from Lab~7.
+
+% ---------------------------------------------------------------
+\section{Pseudocode of the implemented algorithms}
+
+Notation: $D$ is the distance matrix, $\mathit{cost}$ the node costs, $n$ the number of nodes,
+$k = \lceil n/2 \rceil$. A solution is the cycle $P = (P_0, \dots, P_{k-1})$ of selected nodes,
+indices are taken modulo $k$. $E(P)$ is the set of the $k$ edges of the cycle, taken without
+direction ($\{P_i, P_{i+1}\}$ for $i = 0, \dots, k - 1$).
+
+\subsection*{Local search, random solution and destroy}
+\Call{SteepestLM}{} is the steepest local search with the list of improving moves from Lab~5 (inter-route
+exchange of a selected and a not selected node and intra-route two-edges exchange), the same as in
+MSLS, ILS and LNS. \Call{RandomSolution}{} returns $k$ distinct nodes drawn uniformly at random, in random
+order. \Call{RemovePositions}{} and \Call{DestroySubpaths}{} are the functions of LNS from Lab~7: removing
+nodes from a solution (returns the remaining nodes $R$ in the same cyclic order and the gaps $G$, the
+places where nodes were removed), and removing 3--5 random subpaths with 30 nodes in total. Their
+pseudocode is given in the Lab~7 report.
+
+\subsection*{Repair}
+The repair is the same as in LNS (Lab~7): the best greedy heuristic of Lab~2 for the given instance,
+continued from the remaining nodes $R$ instead of from a single start node, until the solution has $k$
+nodes again. For TSPA it is the greedy cycle with the weighted criterion, for TSPB the nearest neighbor
+(any position) with the weighted criterion; these two had the best average objective on the respective
+instance in Lab~2. Both insert, in every step, the not selected node with the highest score
+$(\Delta_2 - \Delta_1) - \Delta_1$ (2-regret minus the best change $\Delta_1$, both with weight 1) at its
+best place. The greedy cycle inserts into the edges of the cycle; the nearest neighbor builds an open
+path, so before it the cycle is broken at a randomly chosen gap, and a node can also be inserted before
+the first or after the last node. Their pseudocode is given in the Lab~2 and Lab~7 reports.
+
+\begin{algorithm}[H]
+\caption{Repair}
+\begin{algorithmic}[1]
+\Function{Repair}{$D, \mathit{cost}, R, G$}
+  \If{the instance is TSPA}
+    \State \Return \Call{GreedyCycleWeighted}{$D, \mathit{cost}, R$}
+      \Comment{$R$ stays a cycle}
+  \Else \Comment{TSPB}
+    \State $g \gets$ random gap from $G$
+    \State \Return \Call{NNAnyPositionWeighted}{$D, \mathit{cost}, (R_g, \dots, R_{|R|-1}, R_0, \dots, R_{g-1})$}
+  \EndIf
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Copies of solutions}
+Two solutions are the same solution (a copy) if they have the same set of edges, $E(P) = E(Q)$. This
+compares the whole solution: the same selected nodes and the same cycle, whatever the first node of the
+list and the direction. The population never contains two copies of the same solution.
+
+\subsection*{Operator 1: common nodes and edges, the rest at random}
+The offspring contains all nodes and edges common to both parents. The common edges form common
+subpaths; a common node without a common edge is a one-node subpath. To find them, the cycle of the
+first parent $P$ is cut at every edge that is not in $E(Q)$. Every part that consists of common nodes
+is a common subpath (a part with two or more nodes always does, because both ends of a common edge are
+common nodes; a part with one node only if the node is in $Q$). Then random nodes that are not common
+are added as one-node subpaths until the offspring has $k$ nodes. Finally all subpaths are connected in
+random order, each one entered from a random end (reversed with probability $1/2$). Operator~1 is
+used only with local search: \Call{SteepestLM}{} is applied to its offspring in the main loop of HEA.
+
+\begin{algorithm}[H]
+\caption{Operator 1}
+\begin{algorithmic}[1]
+\Function{RecombineCommon}{$P, Q$}
+  \State $C_N \gets$ nodes of $P$ that are in $Q$, \quad $C_E \gets E(P) \cap E(Q)$
+  \State rotate $P$ so that the edge $\{P_{k-1}, P_0\} \notin C_E$
+    \Comment{exists: $P$ and $Q$ are different}
+  \State $S \gets [\,]$, $\mathit{part} \gets [\,]$ \Comment{$S$: list of subpaths}
+  \For{$i = 0, \dots, k - 1$}
+    \State append $P_i$ to $\mathit{part}$
+    \If{$\{P_i, P_{i+1}\} \notin C_E$} \Comment{the part ends at $P_i$}
+      \If{$P_i \in C_N$} append $\mathit{part}$ to $S$ \EndIf
+      \State $\mathit{part} \gets [\,]$
+    \EndIf
+  \EndFor
+  \State $A \gets k - |C_N|$ different random nodes from $\{0, \dots, n - 1\} \setminus C_N$
+  \State append $[v]$ to $S$ for every $v \in A$
+  \State $Y \gets [\,]$
+  \ForAll{subpaths $s \in S$, in random order}
+    \State with probability $1/2$ reverse $s$
+    \State append the nodes of $s$ to $Y$
+  \EndFor
+  \State \Return $Y$ \Comment{then \Call{SteepestLM}{} in HEA}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Operator 2: one parent without the nodes not in the other, repaired}
+The parents are drawn in random order, so the first parent $P$ is a random one of the two. All nodes of
+$P$ that are not in $Q$ are removed, and the solution is repaired in the same way as in LNS. The kept
+nodes are exactly the common nodes, in the order and direction of $P$, so the offspring keeps not only
+the common subpaths, but the whole order of the common nodes in $P$. If the parents select the same
+nodes, nothing is removed and the offspring is $P$ itself.
+
+The local search is not a part of the operator itself, it is applied in the main loop of HEA. In the
+version with local search, \Call{SteepestLM}{} is applied to the repaired solution; in the version
+without local search, the repaired solution (the result of the greedy heuristic) is the offspring.
+
+\begin{algorithm}[H]
+\caption{Operator 2}
+\begin{algorithmic}[1]
+\Function{RecombineRepair}{$P, Q$}
+  \State $R, G \gets$ \Call{RemovePositions}{$P, \{i : P_i \notin Q\}$}
+  \If{$G = \emptyset$} \Return $R$ \Comment{the same selected nodes, nothing to repair}
+  \EndIf
+  \State \Return \Call{Repair}{$D, \mathit{cost}, R, G$}
+    \Comment{then \Call{SteepestLM}{} in HEA, if $\mathit{useLS}$}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Diversification: mutation of copies}
+The algorithm exactly as proposed in the assignment (without mutation) works well with operator~1, but
+with operator~2 it stagnates (see the results): most offspring of operator~2 are, after the repair
+and the local search, a copy of a solution that is already in the population, so they cannot enter
+the population. As the assignment allows, we added a diversification
+mechanism: if an offspring is a copy of a solution in the population, it is mutated by one destroy and
+repair step of LNS (the best destroy operator of Lab~7: 3--5 random subpaths, 30 nodes in total),
+followed by the local search in the versions with local search. The mutated offspring is then treated as
+any other offspring. The mutation is used in all three main versions of the algorithm (with operator~1
+it is almost never needed). For comparison we also ran both versions of operator~2 without the mutation.
+
+\begin{algorithm}[H]
+\caption{Mutation of an offspring}
+\begin{algorithmic}[1]
+\Function{Mutate}{$y, \mathit{useLS}$}
+  \State $R, G \gets$ \Call{DestroySubpaths}{$y, 30$}
+  \State $y \gets$ \Call{Repair}{$D, \mathit{cost}, R, G$}
+  \If{$\mathit{useLS}$} $y \gets$ \Call{SteepestLM}{$D, \mathit{cost}, y$} \EndIf
+  \State \Return $y$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Hybrid evolutionary algorithm}
+The initial population consists of 20 different random solutions, each improved by the local search
+(also in the versions without local search after the recombination). In every iteration two different
+parents are drawn from the population with uniform probability. Steady state: the offspring replaces the
+worst solution of the population if it is strictly better than it and is not a copy of a solution in
+the population. The stopping condition is the running time $T$; the time is checked before each
+iteration, so a run can exceed the limit by at most one iteration. The initial population is created
+within the time limit. The result of a run is the best solution of the final population.
+
+The parameters choose the version of the algorithm: $\mathit{op} \in \{1, 2\}$ is the recombination
+operator, $\mathit{useLS}$ says whether the local search is applied after the recombination (and after
+the mutation), and $\mathit{mutate}$ says whether copies are mutated. Operator~1 is always used with the
+local search, whatever the value of $\mathit{useLS}$ (the condition ``$\mathit{op} = 1$ or
+$\mathit{useLS}$''); only operator~2 is also run without the local search.
+
+\begin{algorithm}[H]
+\caption{Hybrid evolutionary algorithm}
+\begin{algorithmic}[1]
+\Function{HEA}{$D, \mathit{cost}, \mathit{op}, \mathit{useLS}, \mathit{mutate}, T$}
+  \State $\mathit{Pop} \gets [\,]$
+  \While{$|\mathit{Pop}| < 20$}
+    \State $x \gets$ \Call{SteepestLM}{$D, \mathit{cost}, \textsc{RandomSolution}(n)$}
+    \If{$x$ is not a copy of a solution in $\mathit{Pop}$} add $x$ to $\mathit{Pop}$ \EndIf
+  \EndWhile
+  \While{elapsed time $< T$}
+    \State $P, Q \gets$ two different solutions of $\mathit{Pop}$, drawn uniformly at random
+    \If{$\mathit{op} = 1$}
+      \State $y \gets$ \Call{RecombineCommon}{$P, Q$}
+    \Else
+      \State $y \gets$ \Call{RecombineRepair}{$P, Q$}
+    \EndIf
+    \If{$\mathit{op} = 1$ or $\mathit{useLS}$} $y \gets$ \Call{SteepestLM}{$D, \mathit{cost}, y$} \EndIf
+    \If{$\mathit{mutate}$ and $y$ is a copy of a solution in $\mathit{Pop}$}
+      \State $y \gets$ \Call{Mutate}{$y$, ($\mathit{op} = 1$ or $\mathit{useLS}$)}
+    \EndIf
+    \State $w \gets$ the worst solution of $\mathit{Pop}$
+    \If{$f(y) < f(w)$ and $y$ is not a copy of a solution in $\mathit{Pop}$}
+      \State replace $w$ by $y$ in $\mathit{Pop}$
+    \EndIf
+  \EndWhile
+  \State \Return the best solution of $\mathit{Pop}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{The experiment and the time limit}
+The time limit $T$ of every run is the average running time of MSLS in Lab~6: 23.60\,s on TSPA and
+23.81\,s on TSPB, the same time as ILS (Lab~6) and LNS (Lab~7) got. All methods were run on the same
+machine. We run five versions of the algorithm, $(\mathit{op}, \mathit{useLS}, \mathit{mutate})$:
+\begin{itemize}
+  \item operator~1 with local search: (1, true, true),
+  \item operator~2 with local search: (2, true, true),
+  \item operator~2 without local search after the recombination: (2, false, true),
+  \item operator~2 with local search, without the mutation: (2, true, false),
+  \item operator~2 without local search, without the mutation: (2, false, false).
+\end{itemize}
+The last two are the algorithm as first proposed (without the mutation), for comparison.
+
+\begin{algorithm}[H]
+\caption{Computational experiment (for each instance)}
+\begin{algorithmic}[1]
+\State $T \gets$ average running time of MSLS in Lab~6
+\ForAll{five versions $(\mathit{op}, \mathit{useLS}, \mathit{mutate})$ listed above}
+  \For{$t = 1, \dots, 20$}
+    \State run \Call{HEA}{$D, \mathit{cost}, \mathit{op}, \mathit{useLS}, \mathit{mutate}, T$}, measure its time
+    \State check the result ($k$ nodes, no node twice), compute its objective
+  \EndFor
+\EndFor
+\State report min / avg / max of the objective, of the time and of the number of iterations
+\end{algorithmic}
+\end{algorithm}
+
+%%RESULTS%%
+% ---------------------------------------------------------------
+\section{Results of the computational experiment}
+Each version of HEA was run 20 times on each instance. For comparison the tables also contain the best
+construction heuristics (Lab~2) and the best versions of local search (Labs~3--5), each with 200 runs,
+MSLS and ILS (Lab~6) and LNS (Lab~7), each with 20 runs, taken from the previous reports. Cells are
+av (min -- max), the best average in each column is in bold. ``with LS'' and ``no LS'' mean HEA with and
+without the local search after the recombination (the initial population is always improved by local
+search).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Method & TSPA & TSPB \\
+\midrule
+Greedy cycle weighted & 73353.5 (72011 -- 75532) & 57863.3 (52731 -- 63370) \\
+NN (any position) weighted & 75549.4 (72419 -- 78504) & 55698.9 (50485 -- 61406) \\
+\midrule
+LS steepest, two-edges, random start & 76184.6 (73961 -- 80047) & 52685.1 (50411 -- 56416) \\
+LS greedy, two-edges, random start & 76244.7 (74219 -- 80265) & 52976.4 (50642 -- 57138) \\
+LS steepest, two-edges, greedy start & 73003.8 (71955 -- 74861) & 53092.0 (49346 -- 60354) \\
+LS greedy, two-edges, greedy start & 72976.0 (71955 -- 74861) & 53163.3 (49978 -- 60506) \\
+LS steepest, candidate moves, random start & 80258.1 (76094 -- 84534) & 52676.1 (50397 -- 56560) \\
+LS steepest, candidate moves, greedy start & 73181.4 (71996 -- 75409) & 53196.9 (49719 -- 60608) \\
+LS steepest, list of moves, random start & 76242.2 (73988 -- 78808) & 52567.5 (50552 -- 55543) \\
+\midrule
+MSLS (400 $\times$ LS) & 73546.5 (72543 -- 74066) & 50163.9 (49577 -- 50642) \\
+ILS & \textbf{71737.9 (71484 -- 72251)} & 48390.8 (48175 -- 48618) \\
+\midrule
+LNS, random nodes, no LS & 72488.8 (71843 -- 73143) & 49302.1 (48259 -- 50013) \\
+LNS, random nodes, with LS & 72277.4 (71722 -- 72891) & 48941.4 (48221 -- 49567) \\
+LNS, one subpath, no LS & 72299.6 (71870 -- 72910) & 49739.8 (48882 -- 50734) \\
+LNS, one subpath, with LS & 72083.9 (71863 -- 72562) & 48789.1 (48324 -- 49213) \\
+LNS, several subpaths, no LS & 71824.1 (71704 -- 72180) & 48871.0 (48311 -- 49376) \\
+LNS, several subpaths, with LS & 71761.9 (71696 -- 71999) & 48541.1 (48216 -- 48871) \\
+\midrule
+HEA, operator 1, with LS & 71903.0 (71600 -- 72383) & 48910.9 (48379 -- 49153) \\
+HEA, operator 2, with LS & 71781.1 (71666 -- 71870) & \textbf{48367.5 (48198 -- 48890)} \\
+HEA, operator 2, no LS & 71774.8 (71703 -- 71870) & 48709.3 (48288 -- 49224) \\
+HEA, operator 2, with LS, no mutation & 72570.9 (72052 -- 72931) & 48834.5 (48261 -- 49157) \\
+HEA, operator 2, no LS, no mutation & 72862.1 (71989 -- 73514) & 49395.6 (48906 -- 49981) \\
+\bottomrule
+\end{tabular}
+\caption{Objective function.}
+\end{table}
+
+The time limit of ILS, LNS and every version of HEA was the average time of MSLS: 23\,599\,ms for TSPA
+and 23\,808\,ms for TSPB.
+
+\subsection*{Iterations, accepted offspring, mutations and the final population}
+One iteration is one recombination (with the local search and the mutation, if they are used); the
+local searches of the initial population are not counted. \emph{Accepted}: offspring that replaced a
+solution of the population. \emph{Mutated}: offspring that were a copy of a solution of the population
+and were mutated. \emph{Rejected copies}: offspring that were better than the worst solution of the
+population, but were rejected because they were (still, after the mutation) a copy of a solution of the
+population. ``op.'' is the recombination operator, ``LS'' the local search after the recombination,
+``no mut.'' the version without the mutation. The last two columns describe the population at the end of a run: the average number of
+common edges of two of its solutions (out of 100) and the difference between the objective of its worst
+and its best solution. All values except the iterations are averages over the 20 runs.
+\begin{table}[H]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcccccc}
+\toprule
+ & & & & & Rejected & \multicolumn{2}{c}{Final population} \\
+\cmidrule(lr){7-8}
+Instance & Version & Iterations & Accepted & Mutated & copies & Common edges & Range of $f$ \\
+\midrule
+TSPA & op.~1, LS & 498.7 (482 -- 543) & 161.8 & 1.3 & 0.0 & 78.4 & 403.9 \\
+TSPA & op.~2, LS & 343.4 (314 -- 368) & 133.8 & 277.9 & 91.9 & 88.0 & 171.8 \\
+TSPA & op.~2, no LS & 466.8 (422 -- 526) & 169.6 & 386.8 & 99.6 & 89.6 & 163.3 \\
+TSPA & op.~2, LS, no mut. & 1068.4 (856 -- 1375) & 46.5 & 0.0 & 947.1 & 75.4 & 646.8 \\
+TSPA & op.~2, no LS, no mut. & 2623.4 (1949 -- 4672) & 50.2 & 0.0 & 2364.2 & 75.4 & 570.4 \\
+\midrule
+TSPB & op.~1, LS & 483.3 (461 -- 522) & 129.6 & 0.1 & 0.0 & 68.3 & 535.5 \\
+TSPB & op.~2, LS & 477.7 (389 -- 604) & 152.5 & 162.7 & 4.7 & 89.9 & 174.5 \\
+TSPB & op.~2, no LS & 670.9 (479 -- 797) & 174.2 & 278.2 & 3.3 & 91.0 & 190.5 \\
+TSPB & op.~2, LS, no mut. & 1151.2 (756 -- 1631) & 94.1 & 0.0 & 741.5 & 92.6 & 239.1 \\
+TSPB & op.~2, no LS, no mut. & 3660.9 (1943 -- 7399) & 90.2 & 0.0 & 2379.2 & 89.9 & 248.6 \\
+\bottomrule
+\end{tabular}
+\caption{Iterations of the main loop per run, av (min -- max), and other averages per run.}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Visualization of the best solutions}
+Each panel shows the best solution of one version of HEA. Selected nodes are filled, and both their
+size and color show the node cost (bigger and darker means more expensive). Nodes that are not selected
+are drawn as hollow grey circles, with size still showing their cost. Plots of the previous methods are
+in the previous reports.
+
+\subsection*{TSPA}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_hea_op1_ls.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_hea_op2_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_hea_op2_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_hea_op2_ls_nomut.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPA_hea_op2_nols_nomut.png}
+\end{figure}
+\subsection*{TSPB}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_hea_op1_ls.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_hea_op2_ls.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_hea_op2_nols.png}
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_hea_op2_ls_nomut.png}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{plots/TSPB_hea_op2_nols_nomut.png}
+\end{figure}
+
+% ---------------------------------------------------------------
+\section{Best solutions}
+Lists of node indices, starting from 0, in the order they are visited. The cycle closes from the last
+node back to the first. Best solutions of the previous methods are listed in the previous reports.
+
+\subsection*{TSPA}
+\textbf{HEA, operator 1, with LS} (objective 71600)
+\nodelist{108, 152, 100, 90, 123, 83, 160, 97, 127, 69, 171, 2, 189, 187, 30, 141, 87, 45, 73, 135, 114, 181, 192, 158, 58, 84, 134, 72, 176, 174, 150, 106, 113, 89, 42, 151, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 47, 147, 101, 29, 178, 184, 136, 186, 164, 1, 169, 3, 50, 93, 85, 142, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 156, 35, 185, 102, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 116, 149, 63, 168, 49}
+
+\textbf{HEA, operator 2, with LS} (objective 71666)
+\nodelist{87, 45, 73, 135, 114, 181, 192, 158, 58, 84, 134, 72, 176, 150, 106, 113, 89, 42, 151, 138, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159, 130, 47, 147, 101, 29, 178, 184, 136, 186, 164, 1, 169, 3, 50, 93, 85, 174, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 35, 185, 102, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 108, 152, 100, 123, 83, 160, 49, 11, 63, 149, 116, 168, 97, 127, 69, 92, 171, 2, 189, 187, 30, 141}
+
+\textbf{HEA, operator 2, no LS} (objective 71703)
+\nodelist{130, 47, 93, 50, 3, 169, 1, 101, 29, 178, 184, 136, 186, 164, 142, 8, 54, 9, 33, 131, 36, 177, 52, 179, 53, 140, 144, 67, 16, 51, 35, 156, 28, 180, 132, 76, 4, 71, 157, 91, 80, 48, 31, 60, 108, 152, 100, 123, 83, 160, 49, 11, 63, 149, 116, 168, 97, 127, 69, 92, 171, 2, 189, 187, 30, 141, 87, 102, 185, 45, 73, 135, 114, 181, 192, 158, 58, 84, 134, 72, 176, 174, 150, 106, 113, 89, 42, 151, 138, 182, 57, 64, 107, 88, 78, 193, 153, 170, 146, 159}
+
+\textbf{HEA, operator 2, with LS, no mutation} (objective 72052)
+\nodelist{186, 136, 184, 178, 29, 101, 147, 37, 47, 1, 3, 50, 93, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 138, 151, 42, 89, 113, 106, 150, 174, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 87, 141, 187, 2, 171, 92, 69, 127, 97, 161, 30, 160, 83, 123, 100, 152, 108, 49, 11, 168, 63, 149, 116, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 180, 28, 102, 185, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 9, 54, 8, 142, 164}
+
+\textbf{HEA, operator 2, no LS, no mutation} (objective 71989)
+\nodelist{9, 8, 142, 164, 186, 136, 184, 178, 29, 101, 59, 1, 169, 3, 50, 93, 47, 130, 159, 146, 170, 153, 193, 78, 88, 107, 64, 57, 182, 138, 151, 42, 89, 113, 106, 150, 174, 176, 72, 134, 84, 58, 158, 192, 181, 114, 135, 73, 45, 185, 102, 28, 87, 141, 30, 187, 189, 2, 171, 92, 69, 127, 97, 168, 116, 149, 63, 11, 49, 152, 108, 60, 31, 48, 80, 91, 157, 71, 4, 76, 132, 100, 123, 90, 180, 156, 35, 51, 16, 67, 144, 140, 53, 179, 52, 177, 36, 131, 33, 54}
+
+\subsection*{TSPB}
+\textbf{HEA, operator 1, with LS} (objective 48379)
+\nodelist{121, 198, 96, 48, 156, 89, 57, 185, 76, 162, 192, 54, 187, 70, 190, 81, 94, 105, 61, 196, 114, 10, 127, 80, 129, 90, 153, 14, 2, 20, 74, 17, 171, 99, 67, 66, 24, 34, 152, 181, 179, 87, 82, 51, 85, 59, 73, 167, 151, 3, 184, 86, 46, 72, 117, 8, 120, 133, 136, 172, 160, 69, 189, 183, 30, 21, 38, 47, 140, 154, 97, 155, 71, 40, 60, 157, 45, 134, 175, 36, 197, 132, 29, 6, 180, 115, 170, 177, 125, 26, 158, 145, 28, 149, 13, 146, 37, 116, 147, 42}
+
+\textbf{HEA, operator 2, with LS} (objective 48198)
+\nodelist{89, 57, 185, 76, 162, 192, 54, 187, 70, 190, 81, 94, 105, 61, 196, 114, 10, 127, 80, 129, 90, 153, 14, 2, 20, 74, 17, 171, 99, 88, 179, 87, 82, 51, 85, 59, 73, 167, 181, 152, 67, 24, 34, 98, 151, 3, 184, 46, 72, 117, 8, 120, 133, 136, 172, 160, 69, 189, 183, 30, 21, 38, 47, 140, 154, 26, 125, 177, 170, 115, 155, 71, 40, 60, 157, 45, 134, 175, 62, 36, 197, 6, 29, 132, 103, 178, 65, 145, 28, 149, 13, 146, 37, 116, 147, 42, 121, 198, 96, 48}
+
+\textbf{HEA, operator 2, no LS} (objective 48288)
+\nodelist{147, 116, 37, 146, 13, 149, 28, 145, 65, 178, 103, 132, 29, 6, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 115, 170, 125, 26, 154, 140, 47, 38, 21, 30, 183, 168, 69, 160, 172, 136, 133, 120, 8, 117, 72, 46, 184, 3, 151, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 80, 127, 10, 114, 196, 61, 105, 94, 81, 190, 70, 187, 54, 192, 162, 76, 185, 57, 89, 156, 48, 96, 198, 121}
+
+\textbf{HEA, operator 2, with LS, no mutation} (objective 48261)
+\nodelist{187, 70, 190, 104, 76, 185, 57, 89, 156, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 158, 177, 125, 170, 115, 180, 6, 29, 132, 197, 36, 62, 175, 134, 45, 157, 60, 40, 71, 155, 97, 154, 140, 47, 38, 21, 30, 183, 189, 69, 160, 172, 136, 133, 120, 117, 72, 46, 184, 3, 151, 98, 167, 73, 59, 85, 51, 82, 87, 179, 181, 152, 34, 24, 67, 99, 171, 17, 74, 20, 2, 14, 153, 90, 129, 127, 80, 192, 162, 54, 78, 10, 114, 196, 61, 105, 94, 81}
+
+\textbf{HEA, operator 2, no LS, no mutation} (objective 48906)
+\nodelist{62, 175, 134, 45, 157, 60, 40, 71, 155, 97, 154, 140, 47, 38, 21, 30, 183, 168, 69, 160, 172, 136, 133, 120, 72, 86, 46, 184, 3, 151, 98, 27, 66, 67, 24, 34, 152, 181, 167, 73, 59, 85, 51, 82, 87, 179, 88, 99, 171, 17, 74, 20, 153, 14, 2, 110, 118, 90, 129, 80, 127, 78, 10, 114, 196, 187, 70, 190, 54, 192, 162, 76, 185, 57, 89, 156, 48, 96, 198, 121, 42, 147, 116, 37, 146, 13, 149, 28, 145, 65, 177, 125, 170, 115, 180, 6, 29, 132, 197, 36}
+
+
+% ---------------------------------------------------------------
+\section{Solution checker}
+All ten best solutions were checked with the provided checker (\texttt{Solution checker.xlsx}), and
+every objective value matches. Our code additionally checks every returned solution for the number of
+nodes and for repeated nodes.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrrc}
+\toprule
+Instance & Version of HEA & Our objective & Checker objective & Match \\
+\midrule
+TSPA & operator 1, with LS & 71600 & 71600 & yes \\
+TSPA & operator 2, with LS & 71666 & 71666 & yes \\
+TSPA & operator 2, no LS & 71703 & 71703 & yes \\
+TSPA & operator 2, with LS, no mutation & 72052 & 72052 & yes \\
+TSPA & operator 2, no LS, no mutation & 71989 & 71989 & yes \\
+TSPB & operator 1, with LS & 48379 & 48379 & yes \\
+TSPB & operator 2, with LS & 48198 & 48198 & yes \\
+TSPB & operator 2, no LS & 48288 & 48288 & yes \\
+TSPB & operator 2, with LS, no mutation & 48261 & 48261 & yes \\
+TSPB & operator 2, no LS, no mutation & 48906 & 48906 & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------
+\section{Conclusions}
+\begin{itemize}
+  \item All versions of HEA are much better than MSLS in the same time (on TSPA 71\,774.8 to
+        72\,862.1 vs.\ 73\,546.5, on TSPB 48\,367.5 to 49\,395.6 vs.\ 50\,163.9) and better than all
+        construction heuristics and single local searches.
+  \item The best versions use operator~2 with the mutation of copies. On TSPB operator~2 with local
+        search has the best average of all methods, 48\,367.5, slightly better than ILS (48\,390.8)
+        and the best LNS (48\,541.1); the difference to ILS (0.05\%) is within the spread of the runs.
+        On TSPA operator~2 without and with local search (71\,774.8 and 71\,781.1) are slightly worse than
+        ILS (71\,737.9) and the best LNS (71\,761.9), and better than the other five versions of LNS.
+        The best single solutions of ILS (71\,484 and 48\,175) are still better than the best of HEA
+        (71\,600 and 48\,198).
+  \item The algorithm exactly as proposed (without the mutation) stagnates with operator~2: most
+        offspring are, after the repair (and the local search), a copy of a solution that is already in
+        the population. In 20 runs on TSPA only 46.5 (with LS) and 50.2
+        (no LS) offspring per run entered the population, while 947.1 and 2\,364.2 better offspring were
+        rejected as copies. The mutation of copies (one
+        step of LNS) solved this: the averages improved from 72\,570.9 to 71\,781.1 (with LS) and from
+        72\,862.1 to 71\,774.8 (no LS) on TSPA, and from 48\,834.5 to 48\,367.5 and from 49\,395.6 to
+        48\,709.3 on TSPB.
+  \item With operator~2 the mutation is needed very often: in 81--83\% of the iterations on TSPA and
+        34--42\% on TSPB. So, especially on TSPA, a large part of the search is done by LNS steps applied
+        to the solutions of the population, and the recombination mostly selects which solution and which
+        common nodes the next step starts from.
+  \item Operator~1 is clearly worse than operator~2 (71\,903.0 vs.\ 71\,781.1 on TSPA and 48\,910.9 vs.\
+        48\,367.5 on TSPB, both with LS). It keeps the common nodes and edges, but connects the subpaths and
+        fills the remaining nodes at random, so the local search has to repair a large random part of each
+        offspring. Operator~2 keeps the whole order of the
+        common nodes of one parent and fills the rest with the greedy heuristic, so the offspring is
+        already close to a good solution. Operator~1 almost never produces copies (1.3 and 0.1 mutations
+        per run), and its final population is less similar (78.4 and 68.3 common edges vs.\ 88.0 and 89.9
+        for operator~2 with LS).
+  \item Local search after operator~2 does not help on TSPA (71\,781.1 vs.\ 71\,774.8 without it), but
+        helps clearly on TSPB (48\,367.5 vs.\ 48\,709.3), the same pattern as in LNS (Lab~7), where the
+        local search after the repair gave much more on TSPB. Without local search the algorithm performs
+        more iterations (466.8 vs.\ 343.4 on TSPA, 670.9 vs.\ 477.7 on TSPB).
+\end{itemize}
+
+\end{document}
