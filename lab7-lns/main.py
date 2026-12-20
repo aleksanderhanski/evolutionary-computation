@@ -7,10 +7,12 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 # helpers.py lives one level up, shared by all labs; lab1 random solutions are the starting
-# solutions, lab5 steepest local search with the list of moves is the local search
+# solutions, lab2 greedy heuristics are the repair, lab5 steepest local search with the list of moves
+# is the local search
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 sys.path.append(str(ROOT / "lab1-greedy-heuristics"))
+sys.path.append(str(ROOT / "lab2-greedy-regret-heuristics"))
 sys.path.append(str(ROOT / "lab5-move-evaluations"))
 
 from helpers import DATA_DIR, load_data, distance_matrix, objective, check_solution, plot_solution

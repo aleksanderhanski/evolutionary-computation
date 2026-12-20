@@ -10,6 +10,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 sys.path.append(str(ROOT / "lab1-greedy-heuristics"))
+sys.path.append(str(ROOT / "lab2-greedy-regret-heuristics"))
 sys.path.append(str(ROOT / "lab5-move-evaluations"))
 
 from helpers import DATA_DIR, load_data, distance_matrix, objective

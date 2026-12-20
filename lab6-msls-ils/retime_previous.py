@@ -7,36 +7,29 @@ import numpy as np
 
 # Measures again the running times of the previous methods shown in the summary tables (labs 2-5),
 # all in one run on the same machine as MSLS and ILS, so that all times in the tables are comparable.
-# The greedy heuristics of Lab 2 are timed in the plain Python version (lab7-lns/repair.py, the same
-# solutions as the numpy code of Lab 2), so every method evaluates moves / insertions one by one.
+# The greedy heuristics of Lab 2 are written with plain Python loops like the local searches, so
+# every method evaluates moves / insertions one by one.
 # The starting solutions and the random choices are the same as in labs 3-5, so the solutions are the
 # same as before; this is checked against the stored results, and only the times are replaced.
 # Output: results/previous_times_{name}.json, used by main.py, and the times in results/{name}.json.
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 sys.path.append(str(ROOT / "lab1-greedy-heuristics"))
+sys.path.append(str(ROOT / "lab2-greedy-regret-heuristics"))
 sys.path.append(str(ROOT / "lab3-local-search"))
 sys.path.append(str(ROOT / "lab4-candidate-moves"))
 sys.path.append(str(ROOT / "lab5-move-evaluations"))
-sys.path.append(str(ROOT / "lab7-lns"))
 
 from helpers import DATA_DIR, load_data, distance_matrix, objective, check_solution
 from random_solution import random_solution
 from local_search import steepest, greedy
 from candidate_local_search import candidate_lists, steepest_candidates
 from lm_local_search import lm_steepest
-from repair import greedy_cycle_weighted_repair, nn_any_position_weighted_repair
+from greedy_cycle_regret import greedy_cycle_weighted
+from nearest_neighbor_any_position_regret import nn_any_position_weighted
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 N_CAND = 10
-
-
-def greedy_cycle_weighted(D, costs, start):
-    return greedy_cycle_weighted_repair(D, costs, [start])
-
-
-def nn_any_position_weighted(D, costs, start):
-    return nn_any_position_weighted_repair(D, costs, [start])
 
 
 BEST_GREEDY = {"TSPA": greedy_cycle_weighted, "TSPB": nn_any_position_weighted}
